@@ -6779,6 +6779,17 @@ namespace video {
       return;
     }
 
+    // A client can request HDR the selected codec can't encode (e.g. after a
+    // re-probe or a codec forced by config). Stream SDR instead of failing to
+    // create every encode session.
+    if (config.dynamicRange) {
+      const auto &video_format = encoder->codec_from_config(config);
+      if (video_format[encoder_t::PASSED] && !video_format[encoder_t::DYNAMIC_RANGE]) {
+        BOOST_LOG(warning) << video_format.name << ": dynamic range not supported, falling back to SDR"sv;
+        config.dynamicRange = 0;
+      }
+    }
+
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
