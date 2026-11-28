@@ -405,6 +405,10 @@ namespace platf {
       if (streamedMonitor != -1) {
         BOOST_LOG(info) << "Configuring selected display ("sv << streamedMonitor << ") to stream"sv;
         screen_res_t screenr {x11::rr::GetScreenResources(xdisplay.get(), xwindow)};
+        if (!screenr) {
+          BOOST_LOG(error) << "Could not query X screen resources"sv;
+          return -1;
+        }
         int output = screenr->noutput;
 
         output_info_t result;
@@ -426,6 +430,10 @@ namespace platf {
 
         if (result->crtc) {
           crtc_info_t crt_info {x11::rr::GetCrtcInfo(xdisplay.get(), screenr.get(), result->crtc)};
+          if (!crt_info) {
+            BOOST_LOG(error) << "Could not query CRTC info for display ["sv << display_name << ']';
+            return -1;
+          }
           BOOST_LOG(info)
             << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
 
@@ -779,6 +787,15 @@ namespace platf {
 
     auto xwindow = DefaultRootWindow(xdisplay.get());
     screen_res_t screenr {x11::rr::GetScreenResources(xdisplay.get(), xwindow)};
+    // RandR can briefly fail while outputs change (e.g. a display waking up).
+    for (int retries = 4; !screenr && retries > 0; --retries) {
+      std::this_thread::sleep_for(200ms);
+      screenr.reset(x11::rr::GetScreenResources(xdisplay.get(), xwindow));
+    }
+    if (!screenr) {
+      BOOST_LOG(error) << "Could not query X screen resources"sv;
+      return {};
+    }
     int output = screenr->noutput;
 
     int monitor = 0;
