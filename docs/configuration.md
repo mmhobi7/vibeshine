@@ -2797,6 +2797,74 @@ These settings are host-wide and are not application runtime overrides.
     </tr>
 </table>
 
+### adaptive_bitrate
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Lower the encoder bitrate when the network path to the client degrades, and recover it once the path is clean
+            again. Ordinary H.264, HEVC and AV1 streams only; PyroWave is unaffected.
+            <br><br>
+            Every half second Vibeshine looks at what the client reported (<code>SS_FRAME_FEC_STATUS</code> block reports,
+            IDR and reference-frame invalidation requests), at failed socket sends, and at the control stream's round trip
+            time compared with this session's minimum over the last minute.
+            <ul>
+                <li><b>Loss:</b> unrecoverable blocks, frame recovery requests or send failures in two windows within
+                    1.5 seconds multiply the bitrate by 0.7.</li>
+                <li><b>Pressure:</b> parity recovering at least 5% of the packets sent while the round trip time is
+                    inflated (at least 15 ms and 1.5 times above the minimum), in two windows within 1.5 seconds, or an
+                    inflated round trip time lasting 2 seconds, multiply it by 0.85. A building queue is caught before the
+                    client loses anything.</li>
+                <li><b>Recovery:</b> after 3 seconds without loss or inflated delay, the bitrate follows a cubic curve: it
+                    climbs quickly, levels off at the rate held before the last decrease after about 12 seconds, then
+                    probes above it up to the ceiling. A decrease that interrupts a recovery aims the next one lower.</li>
+            </ul>
+            The first 2 seconds of a stream, and of a client bitrate change, are not judged. At most one change per second. The ceiling is the bitrate the client asked for (including later changes the
+            client makes through the runtime bitrate endpoint), limited by <code>max_bitrate</code>; the floor is
+            <code>adaptive_bitrate_min_kbps</code>. NVIDIA (NVENC) and AMD (AMF) encoders change bitrate in place without a
+            keyframe; other encoders are rebuilt with an IDR frame, so their increases are larger and at most every
+            5 seconds. Each change is logged at info level as <code>Adaptive bitrate: ...</code>.
+            <br><br>
+            Clients that do not send FEC status reports are still covered by recovery requests and the round trip time.
+            This combines ideas from two upstream Sunshine proposals: loss and FEC telemetry (SunshineStream/Sunshine#5460) and
+            the MACCA delay-based controller with cubic recovery (SunshineStream/Sunshine#6181).
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}false@endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            adaptive_bitrate = true
+            @endcode</td>
+    </tr>
+</table>
+
+### adaptive_bitrate_min_kbps
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The lowest bitrate, in kbps, that <code>adaptive_bitrate</code> may lower the encoder to. 0 uses 10% of the client's
+            bitrate, but at least 3000 kbps. It never exceeds the client's bitrate.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}0@endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            adaptive_bitrate_min_kbps = 10000
+            @endcode</td>
+    </tr>
+</table>
+
 ### host_adaptive_pacing
 
 <table>

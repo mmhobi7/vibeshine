@@ -73,6 +73,7 @@ extern "C" {
 #include "utility.h"
 #include "uuid.h"
 #include "video_send.h"
+#include "video_adaptive_bitrate.h"
 #include "video_adaptive_pacing.h"
 #include "video_fec_status.h"
 #include "video_pacing_policy.h"
@@ -687,6 +688,13 @@ namespace stream {
       pacing::adaptive_pacing_t adaptive_pacing;
       // Control thread only: validates and de-duplicates client FEC block reports.
       pacing::fec_report_tracker_t fec_reports;
+
+      // Host adaptive encoder bitrate (adaptive_bitrate, ordinary video only).
+      // Control thread only: it feeds the controller FEC reports, frame loss
+      // requests and ticks, and posts targets to the encoder thread.
+      abr::adaptive_bitrate_t adaptive_bitrate;
+      safe::mail_raw_t::event_t<int> adaptive_bitrate_events;
+      safe::mail_raw_t::event_t<video::adaptive_bitrate_applied_t> adaptive_bitrate_applied_events;
 
       std::unique_ptr<platf::deinit_t> qos;
     } video;
@@ -1640,6 +1648,45 @@ namespace stream {
     }
   }
 
+  /**
+   * @brief Sample the adaptive bitrate controller from the control loop and post any new target.
+   * @note Runs on the control thread with the session registry locked, which also
+   *       serializes it with client /bitrate changes to the monitor bitrate.
+   */
+  static void tick_adaptive_bitrate(session_t *session, std::chrono::steady_clock::time_point now) {
+    auto &controller = session->video.adaptive_bitrate;
+    if (!controller.enabled() || !session->control.peer) {
+      return;
+    }
+    if (auto applied = session->video.adaptive_bitrate_applied_events->pop(0ms)) {
+      controller.applied(static_cast<std::uint32_t>(std::max(applied->bitrate_kbps, 0)), applied->live);
+    }
+
+    // The client's own request (initially, or later through /bitrate) is the ceiling.
+    auto ceiling_kbps = std::max(session->config.monitor.bitrate, 0);
+    if (config::video.max_bitrate > 0) {
+      ceiling_kbps = std::min(ceiling_kbps, config::video.max_bitrate);
+    }
+    const abr::counters_t counters {
+      session->stats.packets_sent.load(std::memory_order_relaxed),
+      session->stats.video_send_failures.load(std::memory_order_relaxed),
+    };
+    const auto decision = controller.tick(now, counters, static_cast<std::uint32_t>(ceiling_kbps), session->control.peer->roundTripTime);
+    if (!decision) {
+      return;
+    }
+
+    const auto &window = controller.last_window();
+    BOOST_LOG(info) << "Adaptive bitrate: "sv << abr::reason_name(decision->reason) << ", target "sv << decision->kbps << " kbps of "sv
+                    << controller.ceiling_kbps() << " (RTT "sv << window.rtt_ms << " ms, baseline "sv << window.baseline_rtt_ms
+                    << " ms, unrecoverable blocks "sv << window.unrecoverable_blocks << ", recovered packets "sv << window.recovered_packets
+                    << '/' << window.packets_sent << ", frame loss requests "sv << window.frame_loss_requests << ", send failures "sv
+                    << window.send_failures << ')';
+    // The sender and adaptive pacing size their budgets from the encoder bitrate.
+    session->video.pacing_bitrate_kbps.store(static_cast<int>(decision->kbps), std::memory_order_relaxed);
+    session->video.adaptive_bitrate_events->raise(static_cast<int>(decision->kbps));
+  }
+
   void controlBroadcastThread(control_server_t *server) {
     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
@@ -1653,7 +1700,7 @@ namespace stream {
     // Client to host SS_FRAME_FEC_STATUS: one report per FEC block that needed
     // recovery or was dropped. (Host to client, the same number is Set RGB LED.)
     server->map(pacing::fec_status_packet_type, [](session_t *session, const std::string_view &payload) {
-      if (!session->video.adaptive_pacing_enabled) {
+      if (!session->video.adaptive_pacing_enabled && !session->video.adaptive_bitrate.enabled()) {
         // Off: behave as before this type had a handler.
         BOOST_LOG(debug)
           << "type [Unknown] { "sv << util::hex(pacing::fec_status_packet_type).to_string_view() << " }"sv << std::endl
@@ -1665,6 +1712,10 @@ namespace stream {
       const auto last_sent = last_sent_frame(session);
       const auto report = session->video.fec_reports.record(payload, last_sent);
       if (!report) {
+        return;
+      }
+      session->video.adaptive_bitrate.on_block(report->block);
+      if (!session->video.adaptive_pacing_enabled) {
         return;
       }
       // record() accepted it, so `last_sent` is set.
@@ -1740,6 +1791,7 @@ namespace stream {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
       saturating_add_relaxed(session->stats.idr_requests, 1u);
+      session->video.adaptive_bitrate.on_frame_loss_request();
       // Every PyroWave frame is intra-coded; the next frame already recovers.
       if (session->config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT) {
         return;
@@ -1764,6 +1816,7 @@ namespace stream {
       }
 
       saturating_add_relaxed(session->stats.invalidate_ref_count, 1u);
+      session->video.adaptive_bitrate.on_frame_loss_request();
 
       BOOST_LOG(debug)
         << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
@@ -2085,6 +2138,7 @@ namespace stream {
 
             // The sample period (500 ms) is longer than this loop's ENet wait.
             tick_adaptive_pacing(session, now);
+            tick_adaptive_bitrate(session, now);
           }
 
           ++pos;
@@ -2388,7 +2442,8 @@ namespace stream {
       // may also protect detail, bounded by unused bitrate and FEC block capacity.
       const bool pyrowave_session = session->config.monitor.videoFormat == pyrowave::protocol::BITSTREAM_FORMAT;
       auto fecPercentage = pyrowave_session ? 0 : config::stream.fec_percentage;
-      if (session->video.adaptive_pacing_enabled) {
+      // FEC block reports are validated against the frames actually sent.
+      if (session->video.adaptive_pacing_enabled || session->video.adaptive_bitrate.enabled()) {
         session->stats.wire_frame_index.store(packet->frame_index(), std::memory_order_relaxed);
       }
 
@@ -3984,6 +4039,15 @@ namespace stream {
       // PyroWave keeps its own pacing; the controller only serves ordinary video.
       session.video.adaptive_pacing_enabled = config::stream.host_adaptive_pacing && !pyrowave_session;
       session.video.adaptive_pacing = pacing::adaptive_pacing_t {session.video.adaptive_pacing_enabled};
+      // PyroWave budgets its own bitrate; adaptive bitrate only serves ordinary video.
+      const bool adaptive_bitrate_enabled = config::stream.adaptive_bitrate && !pyrowave_session;
+      session.video.adaptive_bitrate = abr::adaptive_bitrate_t {
+        adaptive_bitrate_enabled,
+        static_cast<std::uint32_t>(std::max(config::stream.adaptive_bitrate_min_kbps, 0)),
+      };
+      if (adaptive_bitrate_enabled) {
+        BOOST_LOG(info) << "Adaptive bitrate enabled: ceiling "sv << monitor.bitrate << " kbps"sv;
+      }
 
       session.broadcast_ref = broadcast.ref();
       if (!session.broadcast_ref) {
@@ -4292,6 +4356,8 @@ namespace stream {
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.bitrate_events = mail->event<int>(mail::dynamic_bitrate);
+      session->video.adaptive_bitrate_events = mail->event<int>(mail::adaptive_bitrate);
+      session->video.adaptive_bitrate_applied_events = mail->event<video::adaptive_bitrate_applied_t>(mail::adaptive_bitrate_applied);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {

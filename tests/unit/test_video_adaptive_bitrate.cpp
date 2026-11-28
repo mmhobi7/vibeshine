@@ -1,0 +1,364 @@
+/**
+ * @file tests/unit/test_video_adaptive_bitrate.cpp
+ * @brief Test src/video_adaptive_bitrate.h
+ */
+
+#include "../tests_common.h"
+#include "src/video_adaptive_bitrate.h"
+
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace {
+  using namespace std::chrono_literals;
+  using stream::abr::adaptive_bitrate_t;
+  using stream::abr::counters_t;
+  using stream::abr::decision_t;
+  using stream::abr::reason_e;
+  using stream::pacing::fec_block_t;
+
+  constexpr std::uint32_t ceiling = 80'000;
+
+  /// Drives a controller through simulated 500 ms windows.
+  struct harness_t {
+    adaptive_bitrate_t abr;
+    adaptive_bitrate_t::time_point now {};
+    counters_t counters;
+    std::uint32_t ceiling_kbps;
+    std::uint32_t rtt_ms = 3;
+    bool live = true;  ///< How the simulated encoder applies decisions.
+    std::vector<decision_t> decisions;
+
+    explicit harness_t(bool enabled = true, std::uint32_t min_kbps = 0, std::uint32_t ceiling_kbps = ceiling):
+        abr {enabled, min_kbps},
+        ceiling_kbps {ceiling_kbps} {
+      // First tick adopts the ceiling.
+      EXPECT_FALSE(abr.tick(now, counters, ceiling_kbps, rtt_ms));
+    }
+
+    /// One window; `setup` injects this window's events. Returns its decision.
+    template<class Setup>
+    std::optional<decision_t> window(Setup &&setup, std::uint64_t packets = 5'000) {
+      setup(abr);
+      now += 500ms;
+      counters.packets_sent += packets;
+      auto decision = abr.tick(now, counters, ceiling_kbps, rtt_ms);
+      if (decision) {
+        decisions.push_back(*decision);
+        abr.applied(decision->kbps, live);
+      }
+      return decision;
+    }
+
+    std::optional<decision_t> clean_window() {
+      return window([](adaptive_bitrate_t &) {});
+    }
+
+    std::optional<decision_t> loss_window() {
+      return window([](adaptive_bitrate_t &a) {
+        a.on_block(fec_block_t::unrecoverable_block());
+      });
+    }
+
+    /// Run clean windows until the target stops moving, up to `limit` windows.
+    void run_clean(int limit) {
+      for (int i = 0; i < limit; ++i) {
+        clean_window();
+      }
+    }
+  };
+}  // namespace
+
+TEST(AdaptiveBitrate, DisabledNeverDecides) {
+  harness_t h {false};
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_FALSE(h.loss_window());
+  }
+  EXPECT_EQ(h.abr.target_kbps(), 0u);
+}
+
+TEST(AdaptiveBitrate, StartsAtCeilingWithAutomaticFloor) {
+  harness_t h;
+  EXPECT_EQ(h.abr.target_kbps(), ceiling);
+  EXPECT_EQ(h.abr.ceiling_kbps(), ceiling);
+  EXPECT_EQ(h.abr.floor_kbps(), 8'000u);  // 10% of the ceiling
+
+  harness_t low {true, 0, 20'000};
+  EXPECT_EQ(low.abr.floor_kbps(), 3'000u);  // never below 3 Mbps
+
+  harness_t configured {true, 10'000};
+  EXPECT_EQ(configured.abr.floor_kbps(), 10'000u);
+
+  harness_t tiny {true, 50'000, 20'000};
+  EXPECT_EQ(tiny.abr.floor_kbps(), 20'000u);  // never above the ceiling
+}
+
+TEST(AdaptiveBitrate, StartupRecoveryRequestsAreIgnored) {
+  harness_t h;
+  // Keyframe requests while the stream starts say nothing about the path.
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_FALSE(h.window([](adaptive_bitrate_t &a) {
+      a.on_frame_loss_request();
+    }));
+  }
+  h.run_clean(10);
+  EXPECT_TRUE(h.decisions.empty());
+}
+
+TEST(AdaptiveBitrate, CleanPathHoldsTheCeiling) {
+  harness_t h;
+  h.run_clean(100);
+  EXPECT_TRUE(h.decisions.empty());
+  EXPECT_EQ(h.abr.target_kbps(), ceiling);
+}
+
+TEST(AdaptiveBitrate, SingleLossWindowIsIgnored) {
+  harness_t h;
+  h.run_clean(4);
+  EXPECT_FALSE(h.loss_window());
+  h.run_clean(10);
+  EXPECT_TRUE(h.decisions.empty());
+}
+
+TEST(AdaptiveBitrate, ConfirmedLossCutsByLossBeta) {
+  harness_t h;
+  h.run_clean(4);
+  EXPECT_FALSE(h.loss_window());
+  const auto cut = h.loss_window();
+  ASSERT_TRUE(cut);
+  EXPECT_EQ(cut->reason, reason_e::loss);
+  EXPECT_EQ(cut->kbps, 56'000u);  // 0.7 * 80000
+}
+
+TEST(AdaptiveBitrate, FrameLossRequestsAndSendFailuresCountAsLoss) {
+  harness_t h;
+  h.run_clean(4);
+  h.window([](adaptive_bitrate_t &a) {
+    a.on_frame_loss_request();
+  });
+  h.counters.send_failures += 1;
+  const auto cut = h.clean_window();
+  ASSERT_TRUE(cut);
+  EXPECT_EQ(cut->reason, reason_e::loss);
+}
+
+TEST(AdaptiveBitrate, RecoveredLossAloneIsNotCongestion) {
+  harness_t h;
+  h.run_clean(4);
+  // 10% of packets rebuilt by parity, but the round trip time is normal.
+  for (int i = 0; i < 10; ++i) {
+    h.window([](adaptive_bitrate_t &a) {
+      a.on_block(fec_block_t::recovered_block(500, 1000));
+    });
+  }
+  EXPECT_TRUE(h.decisions.empty());
+}
+
+TEST(AdaptiveBitrate, RecoveredLossWithInflatedDelayIsPressure) {
+  harness_t h;
+  h.run_clean(4);  // baseline 3 ms
+  h.rtt_ms = 30;
+  const auto recovered = [](adaptive_bitrate_t &a) {
+    a.on_block(fec_block_t::recovered_block(500, 1000));
+  };
+  EXPECT_FALSE(h.window(recovered));
+  const auto cut = h.window(recovered);
+  ASSERT_TRUE(cut);
+  EXPECT_EQ(cut->reason, reason_e::fec_pressure);
+  EXPECT_EQ(cut->kbps, 68'000u);  // 0.85 * 80000
+}
+
+TEST(AdaptiveBitrate, SustainedDelayCutsBeforeAnyLoss) {
+  harness_t h;
+  h.run_clean(4);
+  h.rtt_ms = 40;
+  std::optional<decision_t> cut;
+  int windows = 0;
+  while (!cut && windows < 10) {
+    cut = h.clean_window();
+    ++windows;
+  }
+  ASSERT_TRUE(cut);
+  EXPECT_EQ(cut->reason, reason_e::delay);
+  EXPECT_EQ(windows, 4);  // 2 s hysteresis
+}
+
+TEST(AdaptiveBitrate, ShortDelaySpikeIsIgnored) {
+  harness_t h;
+  h.run_clean(4);
+  h.rtt_ms = 40;
+  h.clean_window();
+  h.clean_window();
+  h.rtt_ms = 3;
+  h.run_clean(4);
+  EXPECT_TRUE(h.decisions.empty());
+}
+
+TEST(AdaptiveBitrate, SmallRttRiseOnLowLatencyLinkIsNotInflated) {
+  harness_t h;
+  h.run_clean(4);
+  h.rtt_ms = 12;  // 4x baseline but only 9 ms above it
+  h.run_clean(20);
+  EXPECT_TRUE(h.decisions.empty());
+}
+
+TEST(AdaptiveBitrate, PermanentRouteChangeIsAbsorbedByTheBaseline) {
+  harness_t h;
+  h.run_clean(4);
+  h.rtt_ms = 60;  // e.g. roamed to a slower route
+  for (int i = 0; i < 400; ++i) {
+    h.clean_window();
+  }
+  // It cut while the change looked like a queue, but once the minute-long
+  // baseline adopted the new route it recovered to the ceiling.
+  EXPECT_FALSE(h.decisions.empty());
+  EXPECT_EQ(h.abr.target_kbps(), ceiling);
+  EXPECT_EQ(h.abr.baseline_rtt_ms(), 60u);
+}
+
+TEST(AdaptiveBitrate, SettlesAfterACutBeforeJudgingAgain) {
+  harness_t h;
+  h.run_clean(4);
+  h.loss_window();
+  ASSERT_TRUE(h.loss_window());
+  // The next window still describes traffic sent at the old rate and is not
+  // judged; the one after starts a fresh confirmation.
+  EXPECT_FALSE(h.loss_window());
+  EXPECT_FALSE(h.loss_window());
+  // Then sustained loss cuts again.
+  const auto second = h.loss_window();
+  ASSERT_TRUE(second);
+  EXPECT_EQ(second->kbps, 39'200u);  // 0.7 * 56000
+}
+
+TEST(AdaptiveBitrate, NeverCutsBelowTheFloor) {
+  harness_t h {true, 30'000};
+  for (int i = 0; i < 60; ++i) {
+    h.loss_window();
+  }
+  EXPECT_EQ(h.abr.target_kbps(), 30'000u);
+  for (const auto &d : h.decisions) {
+    EXPECT_GE(d.kbps, 30'000u);
+  }
+}
+
+TEST(AdaptiveBitrate, RecoversAlongTheCurveToTheCeiling) {
+  harness_t h;
+  h.run_clean(4);
+  h.loss_window();
+  ASSERT_TRUE(h.loss_window());
+  const auto cut_at = h.decisions.size();
+
+  // No increase before 3 s of clean path.
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_FALSE(h.clean_window());
+  }
+  h.run_clean(80);  // 40 s
+  EXPECT_EQ(h.abr.target_kbps(), ceiling);
+
+  std::uint32_t previous = 56'000;
+  for (auto i = cut_at; i < h.decisions.size(); ++i) {
+    EXPECT_EQ(h.decisions[i].reason, reason_e::recovery);
+    EXPECT_GT(h.decisions[i].kbps, previous);  // monotonic climb
+    EXPECT_LE(h.decisions[i].kbps, ceiling);
+    previous = h.decisions[i].kbps;
+  }
+  // The curve front-loads the climb: most of the gap is closed early.
+  ASSERT_GT(h.decisions.size(), cut_at + 2);
+  EXPECT_GT(h.decisions[cut_at + 2].kbps, 65'000u);
+}
+
+TEST(AdaptiveBitrate, FastConvergenceAimsRecoveryLower) {
+  harness_t h;
+  h.run_clean(4);
+  h.loss_window();
+  ASSERT_TRUE(h.loss_window());  // 80000 -> 56000, L = 80000
+  // Recover partway, then lose again before reaching L.
+  h.run_clean(8);
+  const auto before_second_cut = h.abr.target_kbps();
+  ASSERT_LT(before_second_cut, ceiling);
+  ASSERT_GT(before_second_cut, 56'000u);
+  h.loss_window();
+  ASSERT_TRUE(h.loss_window());
+
+  // The next recovery levels off near (1 + beta) / 2 of the interrupted rate
+  // for a while, instead of heading straight back to 80000.
+  h.run_clean(6 + 2 * 12);  // stable delay + K
+  const auto expected_l = static_cast<std::uint32_t>(before_second_cut * 0.85);
+  EXPECT_NEAR(double(h.abr.target_kbps()), double(expected_l), 0.06 * expected_l);
+}
+
+TEST(AdaptiveBitrate, RebuiltEncodersGetFewerLargerSteps) {
+  harness_t live;
+  harness_t rebuilt;
+  rebuilt.live = false;
+  for (auto *h : {&live, &rebuilt}) {
+    h->run_clean(4);
+    h->loss_window();
+    ASSERT_TRUE(h->loss_window());
+    h->run_clean(80);
+    EXPECT_EQ(h->abr.target_kbps(), ceiling);
+  }
+  EXPECT_LT(rebuilt.decisions.size(), live.decisions.size());
+  for (std::size_t i = 2; i < rebuilt.decisions.size(); ++i) {
+    const auto step = rebuilt.decisions[i].kbps - rebuilt.decisions[i - 1].kbps;
+    EXPECT_TRUE(step >= rebuilt.decisions[i - 1].kbps / 10 || rebuilt.decisions[i].kbps == ceiling);
+  }
+}
+
+TEST(AdaptiveBitrate, CeilingChangeRestartsAtTheNewCeiling) {
+  harness_t h;
+  h.run_clean(4);
+  h.loss_window();
+  ASSERT_TRUE(h.loss_window());
+  ASSERT_EQ(h.abr.target_kbps(), 56'000u);
+
+  // The client set 40 Mbps through /bitrate: the encoder is already there.
+  h.ceiling_kbps = 40'000;
+  EXPECT_FALSE(h.clean_window());
+  EXPECT_EQ(h.abr.ceiling_kbps(), 40'000u);
+  EXPECT_EQ(h.abr.target_kbps(), 40'000u);
+  h.run_clean(40);
+  EXPECT_EQ(h.abr.target_kbps(), 40'000u);
+}
+
+TEST(AdaptiveBitrate, UnacknowledgedDecisionTimesOut) {
+  harness_t h;
+  h.run_clean(4);
+  h.loss_window();
+  // Don't acknowledge the cut, as if the encoder thread were reinitializing.
+  h.abr.on_block(fec_block_t::unrecoverable_block());
+  h.now += 500ms;
+  h.counters.packets_sent += 5'000;
+  const auto cut = h.abr.tick(h.now, h.counters, h.ceiling_kbps, h.rtt_ms);
+  ASSERT_TRUE(cut);
+  // Pending: windows are counted but nothing is decided...
+  for (int i = 0; i < 5; ++i) {
+    h.now += 500ms;
+    h.abr.on_block(fec_block_t::unrecoverable_block());
+    EXPECT_FALSE(h.abr.tick(h.now, h.counters, h.ceiling_kbps, h.rtt_ms));
+  }
+  // ...until 3 s pass, then it carries on.
+  h.loss_window();
+  EXPECT_TRUE(h.loss_window());
+}
+
+TEST(AdaptiveBitrate, WindowSummaryReportsTheEvidence) {
+  harness_t h;
+  h.run_clean(4);
+  h.window([](adaptive_bitrate_t &a) {
+    a.on_block(fec_block_t::unrecoverable_block());
+    a.on_block(fec_block_t::recovered_block(7, 100));
+    a.on_frame_loss_request();
+  });
+  const auto &w = h.abr.last_window();
+  EXPECT_EQ(w.unrecoverable_blocks, 1u);
+  EXPECT_EQ(w.recovered_blocks, 1u);
+  EXPECT_EQ(w.recovered_packets, 7u);
+  EXPECT_EQ(w.frame_loss_requests, 1u);
+  EXPECT_EQ(w.packets_sent, 5'000u);
+  EXPECT_EQ(w.rtt_ms, 3u);
+  EXPECT_EQ(w.baseline_rtt_ms, 3u);
+}

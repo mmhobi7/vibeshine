@@ -277,6 +277,8 @@ namespace config {
     int video_max_batch_size_kb;
     bool pacing_batch_demand_limit;  ///< Experimental demand-based ordinary-video pacing quantum and batch sizing (default off).
     bool host_adaptive_pacing;  ///< Experimental loss-responsive packet spacing for ordinary video, never changing encoder bitrate or FPS (default off).
+    bool adaptive_bitrate;  ///< Lower the encoder bitrate when the path to the client degrades and recover it afterwards (default off).
+    int adaptive_bitrate_min_kbps;  ///< Adaptive bitrate floor in kbps; 0 = 10% of the client's bitrate, at least 3000.
     int pyrowave_critical_fec_percentage;  ///< Parity on the PyroWave shards holding the coarsest wavelet level (at least 2 shards); 0 = none.
 
     // Video encryption settings for LAN and WAN streams

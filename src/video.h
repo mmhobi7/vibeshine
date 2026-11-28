@@ -28,6 +28,14 @@ extern "C" {
 struct AVPacket;
 
 namespace video {
+  /**
+   * @brief Encoder thread's answer to a host adaptive bitrate request (mail::adaptive_bitrate_applied).
+   */
+  struct adaptive_bitrate_applied_t {
+    int bitrate_kbps;  ///< Bitrate now in the encoder configuration.
+    bool live;  ///< `true` when the encoder changed in place; `false` when it was (or will be) rebuilt.
+  };
+
   /* Encoding configuration requested by remote client */
   struct config_t {
     int width;  // Video width in pixels
@@ -304,6 +312,19 @@ namespace video {
      */
     virtual bool set_bitrate(int bitrate_kbps) {
       return false;
+    }
+
+    /**
+     * @brief Apply a host adaptive bitrate step to the live encoder.
+     *
+     * Unlike set_bitrate(), an increase must not reset rate control or force an
+     * IDR frame: the controller raises the bitrate in small, frequent steps.
+     * @param bitrate_kbps New bitrate in kbps.
+     * @return `true` if the encoder reconfigured itself in place; `false` if the caller must
+     *         rebuild the encode session to apply the change.
+     */
+    virtual bool set_bitrate_seamless(int bitrate_kbps) {
+      return set_bitrate(bitrate_kbps);
     }
 
     /**

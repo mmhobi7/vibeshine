@@ -56,6 +56,8 @@ namespace mail {
   MAIL(gamepad_feedback);
   MAIL(hdr);
   MAIL(dynamic_bitrate);  // Runtime encoder bitrate change (kbps), posted from the HTTP /bitrate handler
+  MAIL(adaptive_bitrate);  // Host adaptive bitrate target (kbps), posted by the control thread
+  MAIL(adaptive_bitrate_applied);  // Encoder thread's video::adaptive_bitrate_applied_t answer
 #undef MAIL
 
 }  // namespace mail

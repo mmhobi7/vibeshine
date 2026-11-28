@@ -1331,6 +1331,13 @@ namespace video {
       return device->nvenc->set_bitrate(bitrate_kbps);
     }
 
+    bool set_bitrate_seamless(int bitrate_kbps) override {
+      if (!device || !device->nvenc) {
+        return false;
+      }
+      return device->nvenc->set_bitrate(bitrate_kbps, false);
+    }
+
     void set_hdr_metadata(const SS_HDR_METADATA &metadata) override {
       if (!device || !device->nvenc) {
         return;
@@ -1593,6 +1600,30 @@ namespace video {
     std::chrono::steady_clock::time_point stable_since {};
   };
 
+  /**
+   * @brief Apply one host adaptive bitrate target and answer the control thread.
+   *
+   * The bitrate goes into `config` first, so a rebuilt encoder (or one recreated
+   * by a later reinit) keeps the adapted rate instead of jumping back.
+   * @return `true` when the encoder cannot change in place and the caller must rebuild it.
+   */
+  static bool apply_adaptive_bitrate(
+    encode_session_t &session,
+    config_t &config,
+    int bitrate_kbps,
+    const safe::mail_raw_t::event_t<adaptive_bitrate_applied_t> &applied
+  ) {
+    config.bitrate = bitrate_kbps;
+    const bool live = session.set_bitrate_seamless(bitrate_kbps);
+    applied->raise(adaptive_bitrate_applied_t {bitrate_kbps, live});
+    if (live) {
+      BOOST_LOG(debug) << "Adaptive bitrate: encoder now at "sv << bitrate_kbps << " kbps (live)"sv;
+    } else {
+      BOOST_LOG(info) << "Adaptive bitrate: rebuilding encoder at "sv << bitrate_kbps << " kbps"sv;
+    }
+    return !live;
+  }
+
   struct sync_session_ctx_t {
     safe::signal_t *join_event;
     safe::mail_raw_t::event_t<bool> shutdown_event;
@@ -1601,6 +1632,8 @@ namespace video {
     safe::mail_raw_t::event_t<hdr_info_t> hdr_events;
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_events;
     safe::mail_raw_t::event_t<int> bitrate_events;
+    safe::mail_raw_t::event_t<int> adaptive_bitrate_events;
+    safe::mail_raw_t::event_t<adaptive_bitrate_applied_t> adaptive_bitrate_applied_events;
 
     config_t config;
     int frame_nr;
@@ -5277,6 +5310,8 @@ namespace video {
     auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
     auto bitrate_events = mail->event<int>(mail::dynamic_bitrate);
+    auto adaptive_bitrate_events = mail->event<int>(mail::adaptive_bitrate);
+    auto adaptive_bitrate_applied_events = mail->event<adaptive_bitrate_applied_t>(mail::adaptive_bitrate_applied);
 
     {
       // Load a dummy image into the AVFrame to ensure we have something to encode
@@ -5356,6 +5391,15 @@ namespace video {
       if (shutdown_event->peek() || !images->running() || reinit_pending) {
         force_sync_teardown = reinit_pending;
         break;
+      }
+
+      // Host adaptive bitrate (stream.cpp) first, so a client /bitrate change pending in the same
+      // iteration wins. The event keeps only the latest target. A rebuild applies config.bitrate.
+      if (auto target = adaptive_bitrate_events->pop(0ms)) {
+        const bool rebuild = apply_adaptive_bitrate(*session, config, *target, adaptive_bitrate_applied_events);
+        if (rebuild && frame_nr > 1) {
+          break;
+        }
       }
 
       // Apply any runtime bitrate change, coalescing rapid ABR updates to the latest value so a
@@ -6026,6 +6070,13 @@ namespace video {
             idr_requested = true;
             pos->session->request_idr_frame();
             ctx->idr_events->pop();
+          }
+          if (auto target = ctx->adaptive_bitrate_events->pop(0ms)) {
+            if (apply_adaptive_bitrate(*pos->session, ctx->config, *target, ctx->adaptive_bitrate_applied_events)) {
+              // avcodec encoder: rebuild synced sessions from their (now-updated) ctx config.
+              ec = platf::capture_e::reinit;
+              return false;
+            }
           }
           if (ctx->bitrate_events->peek()) {
             // Coalesce rapid ABR updates to the latest requested value.
@@ -6747,6 +6798,8 @@ namespace video {
         mail->event<hdr_info_t>(mail::hdr),
         mail->event<input::touch_port_t>(mail::touch_port),
         mail->event<int>(mail::dynamic_bitrate),
+        mail->event<int>(mail::adaptive_bitrate),
+        mail->event<adaptive_bitrate_applied_t>(mail::adaptive_bitrate_applied),
         config,
         1,
         channel_data,

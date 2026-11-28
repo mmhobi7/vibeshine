@@ -83,9 +83,12 @@ namespace nvenc {
     /**
      * @brief Reconfigure the live encoder with a new average/max bitrate (no rebuild).
      * @param bitrate_kbps New bitrate in kbps.
+     * @param reset_on_increase Reset rate control and force an IDR frame when the bitrate rises,
+     *        so a large client-requested jump takes effect at once. Host adaptive bitrate steps
+     *        pass `false`: NVENC applies them seamlessly, without a recovery keyframe.
      * @return `true` if reconfigured in place; `false` if the caller must rebuild the encoder.
      */
-    bool set_bitrate(int bitrate_kbps);
+    bool set_bitrate(int bitrate_kbps, bool reset_on_increase = true);
 
     /**
      * @brief Replace HDR mastering-display and content-light metadata for subsequent frames.
