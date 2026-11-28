@@ -290,6 +290,12 @@ int main(int argc, char *argv[]) {
                  std::strerror(error_number));
     return 1;
   }
+  if (platf::linux_security::process_is_privileged() && !platf::linux_security::sanitize_privileged_environment()) {
+    const int error_number = errno ? errno : EPERM;
+    std::fprintf(stderr, "Vibeshine: failed to sanitize the environment for privileged execution: %s\n",
+                 std::strerror(error_number));
+    return 1;
+  }
   // Block termination before any worker or GPU resource can exist. Every
   // subsequently created thread inherits this mask; one dedicated sigwait()
   // thread consumes the signal synchronously in ordinary thread context.

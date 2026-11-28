@@ -7,6 +7,8 @@
 #include <cerrno>
 #include <cstdio>
 
+#include <cstdlib>
+#include <sys/auxv.h>
 #include <sys/capability.h>
 #include <sys/prctl.h>
 
@@ -176,6 +178,64 @@ namespace platf::linux_security {
     cap_free(sanitized);
     cap_free(original);
     errno = entry_errno;
+    return true;
+  }
+  /**
+   * @brief Whether this process runs with elevated privilege worth protecting.
+   *
+   * True for a secure-execution start (file capabilities or set-id) or while
+   * CAP_SYS_ADMIN or CAP_SYS_NICE is still permitted, which Vibeshine retains
+   * for KMS capture and priority elevation.
+   */
+  inline bool process_is_privileged() noexcept {
+    if (getauxval(AT_SECURE) != 0) {
+      return true;
+    }
+    cap_t caps = cap_get_proc();
+    if (!caps) {
+      return true;  // Fail closed: assume privileged.
+    }
+    bool privileged = false;
+    static constexpr cap_value_t retained_caps[] {CAP_SYS_ADMIN, CAP_SYS_NICE};
+    for (const cap_value_t cap : retained_caps) {
+      cap_flag_value_t value = CAP_CLEAR;
+      if (cap_get_flag(caps, cap, CAP_PERMITTED, &value) != 0 || value == CAP_SET) {
+        privileged = true;
+      }
+    }
+    cap_free(caps);
+    return privileged;
+  }
+
+  /**
+   * @brief Remove GUI toolkit loader and plugin variables before privileged initialization.
+   *
+   * GTK, GIO, GdkPixbuf and Qt load modules from these paths when the tray or
+   * other toolkit code initializes. glibc's secure-execution mode only scrubs
+   * LD_* variables, so a privileged process would otherwise load attacker
+   * chosen code while still holding permitted capabilities.
+   * @return `false` if a variable could not be removed (fail closed).
+   */
+  inline bool sanitize_privileged_environment() noexcept {
+    static constexpr const char *variables[] {
+      "GDK_PIXBUF_MODULEDIR",
+      "GDK_PIXBUF_MODULE_FILE",
+      "GIO_EXTRA_MODULES",
+      "GTK3_MODULES",
+      "GTK_EXE_PREFIX",
+      "GTK_IM_MODULE_FILE",
+      "GTK_MODULES",
+      "GTK_PATH",
+      "QML2_IMPORT_PATH",
+      "QML_IMPORT_PATH",
+      "QT_PLUGIN_PATH",
+      "QT_QPA_PLATFORM_PLUGIN_PATH",
+    };
+    for (const auto *variable : variables) {
+      if (unsetenv(variable) != 0) {
+        return false;
+      }
+    }
     return true;
   }
 }  // namespace platf::linux_security
