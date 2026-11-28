@@ -81,9 +81,23 @@ namespace portal {
   };
 
   struct dbus_response_t {
-    GMainLoop *loop;
-    GVariant *response;
-    guint subscription_id;
+    GMainLoop *loop = nullptr;
+    GVariant *response = nullptr;
+    guint subscription_id = 0;
+    GDBusConnection *conn = nullptr;  ///< Borrowed; owned by the calling dbus_t.
+    std::string request_path;
+
+    dbus_response_t() = default;
+    dbus_response_t(const dbus_response_t &) = delete;
+    dbus_response_t &operator=(const dbus_response_t &) = delete;
+
+    /// The struct lives on the requester's stack: stop listening before it goes away,
+    /// so a late or duplicate Response can't write into a dead frame.
+    ~dbus_response_t() {
+      if (subscription_id != 0 && conn) {
+        g_dbus_connection_signal_unsubscribe(conn, subscription_id);
+      }
+    }
   };
 
   struct pipewire_streaminfo_t {
@@ -279,11 +293,9 @@ namespace portal {
       GDBusProxy *proxy = use_screencast ? screencast_proxy : remote_desktop_proxy;
       const char *session_type = use_screencast ? "ScreenCast" : "RemoteDesktop";
 
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response {};
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(a{sv})"));
@@ -300,9 +312,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) create_response = dbus_response_wait(&response);
 
@@ -342,11 +352,9 @@ namespace portal {
     }
 
     int select_remote_desktop_devices(GMainLoop *loop, const gchar *session_path) {
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response {};
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(oa{sv})"));
@@ -368,9 +376,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) devices_response = dbus_response_wait(&response);
 
@@ -392,11 +398,9 @@ namespace portal {
     }
 
     int select_screencast_sources(GMainLoop *loop, const gchar *session_path, bool persist) {
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response {};
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(oa{sv})"));
@@ -421,9 +425,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) sources_response = dbus_response_wait(&response);
 
@@ -448,11 +450,9 @@ namespace portal {
       GDBusProxy *proxy = use_screencast ? screencast_proxy : remote_desktop_proxy;
       const char *session_type = use_screencast ? "ScreenCast" : "RemoteDesktop";
 
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response {};
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(osa{sv})"));
@@ -469,9 +469,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) start_response = dbus_response_wait(&response);
 
@@ -610,7 +608,38 @@ namespace portal {
 
     static void dbus_response_init(struct dbus_response_t *response, GMainLoop *loop, GDBusConnection *conn, const char *request_path) {
       response->loop = loop;
+      response->conn = conn;
+      response->request_path = request_path;
       response->subscription_id = g_dbus_connection_signal_subscribe(conn, PORTAL_NAME, REQUEST_IFACE, "Response", request_path, nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_response_received_cb, response, nullptr);
+    }
+
+    /**
+     * @brief Subscribe to a portal request's Response signal before making the request.
+     *
+     * The portal can emit Response within a millisecond of replying to the method call, so
+     * subscribing only after the reply could miss it and wait forever. The request path is
+     * predictable from handle_token, as documented for org.freedesktop.portal.Request.
+     */
+    static void dbus_response_prepare(dbus_response_t *response, GMainLoop *loop, GDBusConnection *conn, gchar **out_token) {
+      g_autofree gchar *request_path = nullptr;
+      create_request_path(conn, &request_path, out_token);
+      dbus_response_init(response, loop, conn, request_path);
+    }
+
+    /**
+     * @brief Move the subscription to the handle the portal returned if it differs from the predicted one.
+     *
+     * xdg-desktop-portal before 0.9 does not derive the handle from handle_token; there a Response
+     * sent before this re-subscription is still missed, as it was before.
+     */
+    static void dbus_response_follow_handle(dbus_response_t *response, GVariant *reply) {
+      const gchar *request_path = nullptr;
+      g_variant_get(reply, "(&o)", &request_path);
+      if (response->request_path != request_path) {
+        g_dbus_connection_signal_unsubscribe(response->conn, response->subscription_id);
+        response->subscription_id = 0;
+        dbus_response_init(response, response->loop, response->conn, request_path);
+      }
     }
 
     static GVariant *dbus_response_wait(struct dbus_response_t *response) {
