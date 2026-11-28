@@ -968,6 +968,33 @@ namespace input {
     input->key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_period, input, key_code).task_id;
   }
 
+  /**
+   * @brief Drop the client's ALT modifier when every Alt key it holds is remapped away from Alt.
+   *
+   * With key_rightalt_to_key_win (or any keybinding remapping an Alt key), the
+   * client still reports ALT in each packet's modifiers while right Alt is held.
+   * Synthesizing ALT from that flag would send Alt+Win instead of Win.
+   */
+  int client_modifiers_after_remap(const input_t &input, int modifiers) {
+    if (!(modifiers & MODIFIER_ALT)) {
+      return modifiers;
+    }
+    const auto maps_to_alt = [](short host_key) {
+      return host_key == VKEY_MENU || host_key == VKEY_LMENU || host_key == VKEY_RMENU;
+    };
+    bool remapped_alt_held = false;
+    for (const short client_key : {VKEY_MENU, VKEY_LMENU, VKEY_RMENU}) {
+      if (!input.keys.contains(client_key)) {
+        continue;
+      }
+      if (maps_to_alt(map_keycode(client_key))) {
+        return modifiers;  // A real Alt is still held.
+      }
+      remapped_alt_held = true;
+    }
+    return remapped_alt_held ? modifiers & ~MODIFIER_ALT : modifiers;
+  }
+
   bool passthrough_guide_key(input_t &input, uint16_t key_code, bool release) {
     if (input.guide_button_key == 0 || key_code != input.guide_button_key) {
       return false;
@@ -1029,14 +1056,15 @@ namespace input {
     if (input->guide_key_pressed) {
       update_shortcutFlags(&consumed_modifiers, input->guide_button_key, false);
     }
+    const auto modifiers = client_modifiers_after_remap(*input, packet->modifiers);
     if (!is_modifier(key_code)) {
-      if ((packet->modifiers & MODIFIER_SHIFT) && !(consumed_modifiers & input_t::SHIFT)) {
+      if ((modifiers & MODIFIER_SHIFT) && !(consumed_modifiers & input_t::SHIFT)) {
         synthetic_modifiers |= MODIFIER_SHIFT;
       }
-      if ((packet->modifiers & MODIFIER_CTRL) && !(consumed_modifiers & input_t::CTRL)) {
+      if ((modifiers & MODIFIER_CTRL) && !(consumed_modifiers & input_t::CTRL)) {
         synthetic_modifiers |= MODIFIER_CTRL;
       }
-      if ((packet->modifiers & MODIFIER_ALT) && !(consumed_modifiers & input_t::ALT)) {
+      if ((modifiers & MODIFIER_ALT) && !(consumed_modifiers & input_t::ALT)) {
         synthetic_modifiers |= MODIFIER_ALT;
       }
     }
