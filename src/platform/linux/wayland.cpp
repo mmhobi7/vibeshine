@@ -237,7 +237,7 @@ namespace wl {
     }
 
     auto render_path = platf::resolve_render_device();
-    int drm_fd = open(render_path.c_str(), O_RDWR);
+    int drm_fd = open(render_path.c_str(), O_RDWR | O_CLOEXEC);
     if (drm_fd < 0) {
       BOOST_LOG(error) << "[wayland] Failed to open DRM render node: "sv << render_path;
       return false;
@@ -249,6 +249,7 @@ namespace wl {
       BOOST_LOG(error) << "[wayland] Failed to create GBM device"sv;
       return false;
     }
+    gbm_drm_fd = drm_fd;
 
     return true;
   }
@@ -317,9 +318,13 @@ namespace wl {
     }
 
     if (gbm_device) {
-      // We should close the DRM FD, but it's owned by GBM
       gbm_device_destroy(gbm_device);
       gbm_device = nullptr;
+    }
+    // gbm_device_destroy() does not close the descriptor the device was created from.
+    if (gbm_drm_fd >= 0) {
+      close(gbm_drm_fd);
+      gbm_drm_fd = -1;
     }
   }
 

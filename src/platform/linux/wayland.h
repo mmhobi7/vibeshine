@@ -95,6 +95,7 @@ namespace wl {
     } dmabuf_info;
 
     struct gbm_device *gbm_device {nullptr};
+    int gbm_drm_fd {-1};  ///< Render node the GBM device was created from; gbm_device_destroy() doesn't close it.
     struct gbm_bo *current_bo {nullptr};
     struct wl_buffer *current_wl_buffer {nullptr};
     bool y_invert {false};
