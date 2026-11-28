@@ -151,10 +151,8 @@ namespace pipewire {
 
       pw_thread_loop_unlock(loop);
 
-      if (fd >= 0) {
-        BOOST_LOG(debug) << "[pipewire] Close pipewire_fd"sv;
-        close(fd);
-      }
+      // The portal fd belongs to PipeWire once pw_context_connect_fd() succeeded and
+      // pw_core_disconnect() closed it; closing it again could close an unrelated fd.
       BOOST_LOG(debug) << "[pipewire] Stop PW thread loop"sv;
       pw_thread_loop_stop(loop);
       BOOST_LOG(debug) << "[pipewire] Destroy PW thread loop"sv;
@@ -206,10 +204,19 @@ namespace pipewire {
           pw_core_add_listener(core, &core_listener, &core_events, nullptr);
         } else {
           BOOST_LOG(debug) << "[pipewire] Failed to connect to PW core. Error: "sv << errno << "(" << strerror(errno) << ")"sv;
+          // A failed pw_context_connect_fd() leaves the fd with us.
+          if (fd >= 0) {
+            close(fd);
+            fd = -1;
+          }
           return -1;
         }
       } else {
         BOOST_LOG(debug) << "[pipewire] Failed to setup PW context. Error: "sv << errno << "(" << strerror(errno) << ")"sv;
+        if (fd >= 0) {
+          close(fd);
+          fd = -1;
+        }
         return -1;
       }
 
