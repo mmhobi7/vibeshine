@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -45,6 +46,15 @@ namespace net {
   net_e from_address(const std::string_view &view);
 
   host_t host_create(af_e af, ENetAddress &addr, std::uint16_t port);
+
+  /**
+   * @brief Fill an ENet address from a host string and port.
+   *
+   * Numeric IPv4 and IPv6 addresses are converted directly, so wildcard addresses such as `::` work even when the
+   * host has no non-loopback address of that family. Host names are resolved through ENet.
+   * @return `true` if the address was filled, `false` if the host could not be resolved.
+   */
+  bool set_enet_address(ENetAddress &addr, const std::string &host, std::uint16_t port);
 
   /**
    * @brief Get the binding address to use based on config.
