@@ -995,6 +995,7 @@ namespace config {
 
     ENCRYPTION_MODE_NEVER,  // lan_encryption_mode
     ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
+    0,  // packetsize
   };
 
   nvhttp_t nvhttp {
@@ -2120,6 +2121,7 @@ namespace config {
 
     int_between_f(vars, "lan_encryption_mode", stream.lan_encryption_mode, {0, 2});
     int_between_f(vars, "wan_encryption_mode", stream.wan_encryption_mode, {0, 2});
+    int_between_f(vars, "packetsize", stream.packetsize, {0, PACKETSIZE_MAX});
 
     path_f(vars, "file_apps", stream.file_apps);
 #ifndef __ANDROID__
@@ -2708,6 +2710,7 @@ namespace config {
         "host_adaptive_pacing",
         "adaptive_bitrate",
         "adaptive_bitrate_min_kbps",
+        "packetsize",
         "pyrowave_critical_fec_percentage",
         "qp",
         "min_threads",

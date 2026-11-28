@@ -103,6 +103,7 @@ export const clientOverrideableKeys = new Set([
   'virtual_display_outputs',
   'dd_mode_remapping',
   'dd_wa_dummy_plug_hdr10',
+  'packetsize',
   'max_bitrate',
   'adaptive_bitrate',
   'adaptive_bitrate_min_kbps',
@@ -1032,6 +1033,7 @@ export const settingsCategories: SettingsCategory[] = [
           text('external_ip', { monospace: true, stacked: true }),
           number('ping_timeout', { min: 0, step: 1 }),
           number('control_peer_timeout', { min: 0, max: 86399999, step: 1 }),
+          number('packetsize', { min: 0, max: 65535, step: 1 }),
         ],
       },
       {
@@ -1255,6 +1257,7 @@ export const settingsDefaults: Record<string, unknown> = {
   control_peer_timeout: 0,
   lan_encryption_mode: 0,
   wan_encryption_mode: 1,
+  packetsize: 0,
   csrf_allowed_origins: '',
   system_tray: true,
   notify_pre_releases: true,

@@ -1005,6 +1005,8 @@
     "vt_software": "VideoToolbox Software Encoding",
     "vt_software_allowed": "Allowed",
     "vt_software_forced": "Forced",
+    "packetsize": "Packet Size Limit",
+    "packetsize_desc": "Limit the video packet size to avoid fragmentation on a low MTU link. This helps reduce packet loss and micro-stuttering while streaming over a layer 2 VPN to clients that cannot configure this value, e.g. Moonlight for Android/iOS. Reduce the bitrate when using low values. Values larger than 1456 require jumbo frames. Range: 0, 200-65535. A value of 0 disables the limit.",
     "wan_encryption_mode": "WAN Encryption Mode",
     "wan_encryption_mode_1": "Enabled for supported clients (default)",
     "wan_encryption_mode_2": "Required for all clients",

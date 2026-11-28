@@ -23,6 +23,12 @@
 #include "nvenc/nvenc_config.h"
 
 namespace config {
+  // Valid range for the host packetsize limit
+  constexpr int PACKETSIZE_MIN = 200;
+  constexpr int PACKETSIZE_MAX = 65535;
+  constexpr int PACKETSIZE_SMALL = 500;
+  constexpr int PACKETSIZE_LARGE = 1456;
+
   constexpr int SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT = 4;
 
   // track modified config options
@@ -284,6 +290,8 @@ namespace config {
     // Video encryption settings for LAN and WAN streams
     int lan_encryption_mode;
     int wan_encryption_mode;
+
+    int packetsize;  ///< Host cap on the client's video packet size (bytes) for low-MTU links; 0 = no cap.
   };
 
   struct nvhttp_t {
