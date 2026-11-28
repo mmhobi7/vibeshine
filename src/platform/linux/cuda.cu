@@ -155,6 +155,27 @@ namespace cuda {
     return (dot(pixel, make_float3(vec_y)) + vec_y.w) * color_matrix->range_y.x + color_matrix->range_y.y;
   }
 
+  /// Round-trip-safe conversion of a code value to 8 bits; NaN and negatives become 0.
+  inline __device__ std::uint8_t clamp_to_uint8(float value) {
+    if (!(value > 0.0f)) {
+      return 0;
+    }
+    if (value >= 255.0f) {
+      return 255;
+    }
+    return static_cast<std::uint8_t>(value);
+  }
+
+  /// Quantize normalized luma (the matrix already applies full or limited range).
+  inline __device__ std::uint8_t nv12_luma_sample(float y) {
+    return clamp_to_uint8(y * 255.0f + 0.5f);
+  }
+
+  /// Average four normalized chroma samples into one clamped 8-bit NV12 code value.
+  inline __device__ std::uint8_t nv12_chroma_sample(float lt, float rt, float lb, float rb) {
+    return clamp_to_uint8((lt + rt + lb + rb) * 256.0f * 0.25f);
+  }
+
   __global__ void RGBA_to_NV12(
     cudaTextureObject_t srcImage,
     std::uint8_t *dstY,
@@ -190,19 +211,20 @@ namespace cuda {
     float3 rgb_lb = bgra_to_rgb(tex2D<float4>(srcImage, x, y + scale));
     float3 rgb_rb = bgra_to_rgb(tex2D<float4>(srcImage, x + scale, y + scale));
 
-    float2 uv_lt = calcUV(rgb_lt, color_matrix) * 256.0f;
-    float2 uv_rt = calcUV(rgb_rt, color_matrix) * 256.0f;
-    float2 uv_lb = calcUV(rgb_lb, color_matrix) * 256.0f;
-    float2 uv_rb = calcUV(rgb_rb, color_matrix) * 256.0f;
+    float2 uv_lt = calcUV(rgb_lt, color_matrix);
+    float2 uv_rt = calcUV(rgb_rt, color_matrix);
+    float2 uv_lb = calcUV(rgb_lb, color_matrix);
+    float2 uv_rb = calcUV(rgb_rb, color_matrix);
 
-    float2 uv = (uv_lt + uv_lb + uv_rt + uv_rb) * 0.25f;
-
-    dstUV[0] = uv.x;
-    dstUV[1] = uv.y;
-    dstY0[0] = calcY(rgb_lt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY0[1] = calcY(rgb_rt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY1[0] = calcY(rgb_lb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY1[1] = calcY(rgb_rb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
+    // Clamp instead of letting out-of-range float-to-uint8 conversions wrap.
+    dstUV[0] = nv12_chroma_sample(uv_lt.x, uv_rt.x, uv_lb.x, uv_rb.x);
+    dstUV[1] = nv12_chroma_sample(uv_lt.y, uv_rt.y, uv_lb.y, uv_rb.y);
+    // Scale luma by 255 like the D3D11/Vulkan paths; the old 245 factor darkened the
+    // picture and capped limited-range white at 225 instead of 235.
+    dstY0[0] = nv12_luma_sample(calcY(rgb_lt, color_matrix));
+    dstY0[1] = nv12_luma_sample(calcY(rgb_rt, color_matrix));
+    dstY1[0] = nv12_luma_sample(calcY(rgb_lb, color_matrix));
+    dstY1[1] = nv12_luma_sample(calcY(rgb_rb, color_matrix));
   }
 
   int tex_t::copy(std::uint8_t *src, int height, int pitch) {
