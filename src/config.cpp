@@ -969,7 +969,8 @@ namespace config {
     0,  // max_bitrate
     20,  // minimum_fps_target (0 = framerate)
     true,  // wgc_pacing_smoothing
-    true  // wgc_direct_encoder_input
+    true,  // wgc_direct_encoder_input
+    false  // fp16_sdr_gamma_encoded
   };
 
   audio_t audio {
@@ -1976,6 +1977,7 @@ namespace config {
     bool_f(vars, "dd_wa_dummy_plug_hdr10", video.dd.wa.dummy_plug_hdr10);
 
     int_f(vars, "max_bitrate", video.max_bitrate);
+    bool_f(vars, "fp16_sdr_gamma_encoded", video.fp16_sdr_gamma_encoded);
     double_between_f(vars, "minimum_fps_target", video.minimum_fps_target, {0.0, 1000.0});
 
     // Cross-platform frame limiter options. Provider-specific RTSS settings below remain Windows-only.
@@ -2711,6 +2713,7 @@ namespace config {
         "adaptive_bitrate",
         "adaptive_bitrate_min_kbps",
         "packetsize",
+        "fp16_sdr_gamma_encoded",
         "pyrowave_critical_fec_percentage",
         "qp",
         "min_threads",

@@ -5484,6 +5484,34 @@ Enables KDE Plasma Wayland HDR environment compatibility for games launched duri
 
 Enables WGC pacing smoothing so capture re-anchors to the pacing grid instead of raw frame-arrival timing.
 
+### fp16_sdr_gamma_encoded
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Treat FP16 captures of SDR displays as already sRGB gamma-encoded and skip the sRGB curve when converting
+            them. Enable this if the stream looks washed out or its highlights are blown out while the display is in SDR
+            mode and the desktop is captured in FP16 format (the log shows `Desktop format [DXGI_FORMAT_R16G16B16A16_FLOAT]`).
+            Leave this disabled otherwise, because it darkens the stream when the FP16 capture is linear scRGB.
+            This option has no effect on HDR streams or when the display is in HDR mode.
+            @note{Applies to Windows only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            fp16_sdr_gamma_encoded = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### wgc_direct_encoder_input
 
 Lets GPU encoders read each Windows Graphics Capture frame directly from the capture helper's shared texture instead of from a host-side snapshot copy. This removes one full-frame GPU copy and one hand-off between the capture and encoder devices per frame, which shortens and steadies host processing latency. Defaults to `enabled`; set `disabled` to restore the previous copy path. Software encoding and DXGI capture are unaffected; `wgcc` (constant) capture and PyroWave always use the copy path.

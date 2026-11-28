@@ -1221,23 +1221,33 @@ namespace platf::dxgi {
       }
       const bool downscaling = display_width > width || display_height > height;
       const bool target_hdr = ::video::colorspace_is_hdr(colorspace);
+      // Some Windows 11 SDR desktops are captured as FP16 that is already sRGB
+      // gamma-encoded rather than linear scRGB; the linear shaders then wash the
+      // picture out. Opt-in, since it darkens a genuinely linear FP16 capture.
+      const bool fp16_gamma_encoded = !target_hdr && config::video.fp16_sdr_gamma_encoded && display && !display->is_hdr();
+      if (fp16_gamma_encoded) {
+        BOOST_LOG(info) << "Treating FP16 SDR capture as gamma-encoded (fp16_sdr_gamma_encoded)"sv;
+      }
+      const auto sdr_fp16_ps = [fp16_gamma_encoded](blob_t &gamma_encoded, blob_t &linear) -> blob_t & {
+        return fp16_gamma_encoded ? gamma_encoded : linear;
+      };
 
       switch (format) {
         case DXGI_FORMAT_NV12:
           // Semi-planar 8-bit YUV 4:2:0
           create_vertex_shader_helper(convert_yuv420_planar_y_vs_hlsl, convert_Y_or_YUV_vs);
           create_pixel_shader_helper(convert_yuv420_planar_y_ps_hlsl, convert_Y_or_YUV_ps);
-          create_pixel_shader_helper(convert_yuv420_planar_y_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
+          create_pixel_shader_helper(sdr_fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
           convert_Y_or_YUV_sdr_to_pq_ps.reset();
           if (downscaling) {
             create_vertex_shader_helper(convert_yuv420_packed_uv_type0s_vs_hlsl, convert_UV_vs);
             create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_UV_ps);
-            create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_UV_fp16_ps);
+            create_pixel_shader_helper(sdr_fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl), convert_UV_fp16_ps);
             convert_UV_sdr_to_pq_ps.reset();
           } else {
             create_vertex_shader_helper(convert_yuv420_packed_uv_type0_vs_hlsl, convert_UV_vs);
             create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_hlsl, convert_UV_ps);
-            create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_UV_fp16_ps);
+            create_pixel_shader_helper(sdr_fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl), convert_UV_fp16_ps);
             convert_UV_sdr_to_pq_ps.reset();
           }
           break;
@@ -1253,7 +1263,7 @@ namespace platf::dxgi {
             create_pixel_shader_helper(convert_yuv420_planar_y_ps_truehdr_peak_hlsl, convert_Y_or_YUV_truehdr_peak_ps);
 #endif
           } else {
-            create_pixel_shader_helper(convert_yuv420_planar_y_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
+            create_pixel_shader_helper(sdr_fp16_ps(convert_yuv420_planar_y_ps_hlsl, convert_yuv420_planar_y_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
             convert_Y_or_YUV_sdr_to_pq_ps.reset();
           }
           if (downscaling) {
@@ -1266,7 +1276,7 @@ namespace platf::dxgi {
               create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_truehdr_peak_hlsl, convert_UV_truehdr_peak_ps);
 #endif
             } else {
-              create_pixel_shader_helper(convert_yuv420_packed_uv_type0s_ps_linear_hlsl, convert_UV_fp16_ps);
+              create_pixel_shader_helper(sdr_fp16_ps(convert_yuv420_packed_uv_type0s_ps_hlsl, convert_yuv420_packed_uv_type0s_ps_linear_hlsl), convert_UV_fp16_ps);
               convert_UV_sdr_to_pq_ps.reset();
             }
           } else {
@@ -1279,7 +1289,7 @@ namespace platf::dxgi {
               create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_truehdr_peak_hlsl, convert_UV_truehdr_peak_ps);
 #endif
             } else {
-              create_pixel_shader_helper(convert_yuv420_packed_uv_type0_ps_linear_hlsl, convert_UV_fp16_ps);
+              create_pixel_shader_helper(sdr_fp16_ps(convert_yuv420_packed_uv_type0_ps_hlsl, convert_yuv420_packed_uv_type0_ps_linear_hlsl), convert_UV_fp16_ps);
               convert_UV_sdr_to_pq_ps.reset();
             }
           }
@@ -1296,7 +1306,7 @@ namespace platf::dxgi {
             create_pixel_shader_helper(convert_yuv444_planar_ps_truehdr_peak_hlsl, convert_Y_or_YUV_truehdr_peak_ps);
 #endif
           } else {
-            create_pixel_shader_helper(convert_yuv444_planar_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
+            create_pixel_shader_helper(sdr_fp16_ps(convert_yuv444_planar_ps_hlsl, convert_yuv444_planar_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
             convert_Y_or_YUV_sdr_to_pq_ps.reset();
           }
           break;
@@ -1305,7 +1315,7 @@ namespace platf::dxgi {
           // Packed 8-bit YUV 4:4:4
           create_vertex_shader_helper(convert_yuv444_packed_vs_hlsl, convert_Y_or_YUV_vs);
           create_pixel_shader_helper(convert_yuv444_packed_ayuv_ps_hlsl, convert_Y_or_YUV_ps);
-          create_pixel_shader_helper(convert_yuv444_packed_ayuv_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
+          create_pixel_shader_helper(sdr_fp16_ps(convert_yuv444_packed_ayuv_ps_hlsl, convert_yuv444_packed_ayuv_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
           convert_Y_or_YUV_sdr_to_pq_ps.reset();
           break;
 
@@ -1320,7 +1330,7 @@ namespace platf::dxgi {
             create_pixel_shader_helper(convert_yuv444_packed_y410_ps_truehdr_peak_hlsl, convert_Y_or_YUV_truehdr_peak_ps);
 #endif
           } else {
-            create_pixel_shader_helper(convert_yuv444_packed_y410_ps_linear_hlsl, convert_Y_or_YUV_fp16_ps);
+            create_pixel_shader_helper(sdr_fp16_ps(convert_yuv444_packed_y410_ps_hlsl, convert_yuv444_packed_y410_ps_linear_hlsl), convert_Y_or_YUV_fp16_ps);
             convert_Y_or_YUV_sdr_to_pq_ps.reset();
           }
           break;

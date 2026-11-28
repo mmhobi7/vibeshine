@@ -502,6 +502,8 @@
     "capture_wgc_auto": "Windows Graphics Capture (variable)",
     "wgc_pacing_smoothing": "WGC Pacing Smoothing",
     "wgc_pacing_smoothing_desc": "Keeps Windows Graphics Capture pacing aligned to the stream cadence instead of re-anchoring directly to raw frame arrival.",
+    "fp16_sdr_gamma_encoded": "FP16 SDR Capture Is Gamma-Encoded",
+    "fp16_sdr_gamma_encoded_desc": "Treat FP16 captures of SDR displays as already sRGB gamma-encoded and skip the sRGB curve when converting them. Enable this if the stream looks washed out or its highlights are blown out while the display is in SDR mode and the log shows Desktop format [DXGI_FORMAT_R16G16B16A16_FLOAT]. Leave it disabled otherwise, because it darkens the stream when the FP16 capture is linear scRGB. No effect on HDR streams or HDR displays.",
     "wgc_direct_encoder_input": "WGC Direct Encoder Input",
     "wgc_direct_encoder_input_desc": "GPU encoders read each Windows Graphics Capture frame directly from the capture helper instead of a host-side copy. This removes one full-frame copy and one GPU hand-off per frame. Disable to restore the previous copy path. PyroWave and Windows Graphics Capture (constant) always use the copy path.",
     "capture_ddx_legacy": "Desktop Duplication API (legacy)",

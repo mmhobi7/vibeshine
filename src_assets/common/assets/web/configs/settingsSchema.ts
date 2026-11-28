@@ -955,6 +955,7 @@ export const settingsCategories: SettingsCategory[] = [
           select('encoder', [option('', '_common.auto')]),
           boolean('wgc_pacing_smoothing', { platform: 'windows' }),
           boolean('wgc_direct_encoder_input', { platform: 'windows' }),
+          boolean('fp16_sdr_gamma_encoded', { platform: 'windows' }),
         ],
       },
       {
@@ -1234,6 +1235,7 @@ export const settingsDefaults: Record<string, unknown> = {
   amd_quality: 'speed',
   wgc_pacing_smoothing: true,
   wgc_direct_encoder_input: true,
+  fp16_sdr_gamma_encoded: false,
   hevc_mode: 0,
   av1_mode: 0,
   pyrowave: true,
