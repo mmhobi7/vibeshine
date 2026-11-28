@@ -10,6 +10,9 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
   int fail_step = 0;
@@ -90,6 +93,31 @@ int main() {
   for (fail_step = 1; fail_step <= 5; ++fail_step) {
     auto failed = crypto::gen_creds("Sunshine Gamestream Host", 1024);
     assert(failed.x509.empty() && failed.pkey.empty());
+  }
+  // AES-GCM: a runt or keyless message is rejected instead of throwing, and the
+  // context keeps working afterwards.
+  {
+    const crypto::aes_t key(16, 0x42);
+    crypto::aes_t iv(12, 0x07);
+    crypto::cipher::gcm_t gcm {key, false};
+    const std::string message = "control payload";
+    std::vector<std::uint8_t> tagged(crypto::cipher::tag_size + message.size());
+    assert(gcm.encrypt(message, tagged.data(), tagged.data() + crypto::cipher::tag_size, &iv) >= 0);
+    const std::string_view tagged_view {reinterpret_cast<const char *>(tagged.data()), tagged.size()};
+
+    std::vector<std::uint8_t> plaintext;
+    assert(gcm.decrypt(tagged_view.substr(0, 3), plaintext, &iv) == -1 && plaintext.empty());
+    assert(gcm.decrypt(tagged_view, plaintext, nullptr) == -1);
+    crypto::aes_t empty_iv;
+    assert(gcm.decrypt(tagged_view, plaintext, &empty_iv) == -1);
+
+    assert(gcm.decrypt(tagged_view, plaintext, &iv) == 0);
+    assert(std::string(plaintext.begin(), plaintext.end()) == message);
+
+    auto tampered = tagged;
+    tampered.back() ^= 1;
+    const std::string_view tampered_view {reinterpret_cast<const char *>(tampered.data()), tampered.size()};
+    assert(gcm.decrypt(tampered_view, plaintext, &iv) == -1 && plaintext.empty());
   }
   std::cout << "OpenSSL certificate compatibility fixture passed\n";
 }
