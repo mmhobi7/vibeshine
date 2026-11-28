@@ -290,6 +290,66 @@ TEST(AdaptiveBitrate, FastConvergenceAimsRecoveryLower) {
   EXPECT_NEAR(double(h.abr.target_kbps()), double(expected_l), 0.06 * expected_l);
 }
 
+TEST(AdaptiveBitrate, ConsecutiveCutsKeepTheEpisodeStartAsTheTarget) {
+  harness_t h;
+  h.run_clean(4);
+  h.loss_window();
+  ASSERT_TRUE(h.loss_window());  // 80000 -> 56000
+  h.loss_window();  // settling
+  h.loss_window();  // starts a fresh confirmation
+  ASSERT_TRUE(h.loss_window());  // 56000 -> 39200, no recovery in between
+  ASSERT_EQ(h.abr.target_kbps(), 39'200u);
+
+  // Both cuts belong to one episode, so recovery still aims for 80000 instead
+  // of a target compounded down by each cut: by K it is back near the ceiling.
+  h.run_clean(6 + 2 * 12);
+  EXPECT_GT(h.abr.target_kbps(), 74'000u);
+}
+
+TEST(AdaptiveBitrate, DelayCutsHoldWhileTheQueueDrains) {
+  harness_t h;
+  h.run_clean(4);  // baseline 3 ms
+  h.rtt_ms = 40;
+  std::optional<decision_t> first;
+  for (int i = 0; i < 10 && !first; ++i) {
+    first = h.clean_window();
+  }
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->reason, reason_e::delay);
+  const auto cuts = h.decisions.size();
+
+  // The round trip time falls after the cut but stays inflated for seconds:
+  // the queue is draining, so no further cut.
+  for (std::uint32_t rtt : {38u, 35u, 32u, 30u, 27u, 25u, 23u, 21u, 19u}) {
+    h.rtt_ms = rtt;
+    EXPECT_FALSE(h.clean_window()) << "cut while draining at " << rtt << " ms";
+  }
+  EXPECT_EQ(h.decisions.size(), cuts);
+
+  // A plateau that stays inflated is a standing queue: cut again after the hysteresis.
+  std::optional<decision_t> second;
+  int windows = 0;
+  while (!second && windows < 10) {
+    second = h.clean_window();
+    ++windows;
+  }
+  ASSERT_TRUE(second);
+  EXPECT_EQ(second->reason, reason_e::delay);
+  EXPECT_EQ(windows, 4);  // 2 s of plateau
+}
+
+TEST(AdaptiveBitrate, SteadyInflatedDelayKeepsCutting) {
+  harness_t h;
+  h.run_clean(4);
+  h.rtt_ms = 40;  // a queue that never drains
+  h.run_clean(30);
+  // Not held by the draining rule: the round trip time never fell.
+  EXPECT_GE(h.decisions.size(), 3u);
+  for (const auto &d : h.decisions) {
+    EXPECT_EQ(d.reason, reason_e::delay);
+  }
+}
+
 TEST(AdaptiveBitrate, RebuiltEncodersGetFewerLargerSteps) {
   harness_t live;
   harness_t rebuilt;

@@ -21,7 +21,10 @@
  *   for a hysteresis window (a building queue). Decreases are multiplicative.
  *   Recovery follows a CUBIC curve: fast at first, flattening near the rate held
  *   before the last decrease, then probing above it. With fast convergence, a
- *   decrease that interrupts a recovery aims the next recovery lower.
+ *   decrease that interrupts a recovery aims the next recovery lower; repeated
+ *   decreases within one congestion episode keep the rate where it began.
+ * - Delay cuts judge the plateau, not the slope: while the round trip time is
+ *   still falling after a cut, the queue is draining and no further cut follows.
  *
  * The control thread feeds block reports and loss requests as they arrive and
  * calls tick() from its loop. The controller is not thread-safe: callers
@@ -85,6 +88,11 @@ namespace stream::abr {
     inline constexpr std::uint32_t inflated_rtt_margin_ms = 15;
     /// ...and at least this many times the baseline (as a ratio of 2).
     inline constexpr std::uint32_t inflated_rtt_ratio_x2 = 3;
+    /// After a cut, a round trip time this far below the last reference means the
+    /// queue is still draining: at least this many ms...
+    inline constexpr std::uint32_t draining_rtt_margin_ms = 2;
+    /// ...or this fraction of the reference (1/20 = 5%), whichever is larger.
+    inline constexpr std::uint32_t draining_rtt_divisor = 20;
 
     /// Automatic floor: this fraction of the ceiling...
     inline constexpr std::uint32_t auto_floor_divisor = 10;
@@ -295,6 +303,8 @@ namespace stream::abr {
       recovery_.reset();
       last_decision_at_.reset();
       last_increase_at_.reset();
+      increased_since_cut_ = false;
+      rtt_reference_ms_.reset();
       window_ = {};
       window_start_ = now;
       last_counters_ = counters;
@@ -348,6 +358,16 @@ namespace stream::abr {
         if (!inflated_since_) {
           inflated_since_ = now - policy::window;
         }
+        // Still falling since the last cut: that cut is draining the queue.
+        // Follow the descent and restart the hysteresis, so a further delay
+        // cut needs the round trip time to stop falling while still inflated.
+        if (rtt_reference_ms_) {
+          const auto margin = std::max(policy::draining_rtt_margin_ms, *rtt_reference_ms_ / policy::draining_rtt_divisor);
+          if (w.rtt_ms + margin < *rtt_reference_ms_) {
+            rtt_reference_ms_ = w.rtt_ms;
+            inflated_since_ = now;
+          }
+        }
       } else {
         inflated_since_.reset();
       }
@@ -384,7 +404,7 @@ namespace stream::abr {
       }
 
       if (cut) {
-        return decrease(now, *cut);
+        return decrease(now, *cut, w.rtt_ms);
       }
       if (clean_since_ && now - *clean_since_ >= policy::stable_before_recovery) {
         return increase(now);
@@ -403,7 +423,7 @@ namespace stream::abr {
       return {kbps, reason};
     }
 
-    std::optional<decision_t> decrease(time_point now, reason_e reason) {
+    std::optional<decision_t> decrease(time_point now, reason_e reason, std::uint32_t rtt_ms) {
       if (!decision_allowed(now) || target_kbps_ <= floor_kbps_) {
         return std::nullopt;
       }
@@ -412,14 +432,18 @@ namespace stream::abr {
       if (next >= target_kbps_) {
         return std::nullopt;
       }
-      // Fast convergence: a cut before recovery reached the previous rate
-      // means that rate is not available; aim the next recovery lower.
-      if (target_kbps_ < recovery_target_kbps_) {
-        recovery_target_kbps_ = round_kbps(target_kbps_ * (1.0 + beta) / 2.0);
-      } else {
+      if (target_kbps_ >= recovery_target_kbps_) {
         recovery_target_kbps_ = target_kbps_;
+      } else if (increased_since_cut_) {
+        // Fast convergence: a cut that interrupts a recovery before it reached
+        // the previous rate means that rate is not available; aim lower.
+        recovery_target_kbps_ = round_kbps(target_kbps_ * (1.0 + beta) / 2.0);
       }
+      // Otherwise this cut continues the same congestion episode: keep aiming
+      // for the rate held when it began rather than compounding the reduction.
       recovery_target_kbps_ = std::clamp(recovery_target_kbps_, next, ceiling_kbps_);
+      increased_since_cut_ = false;
+      rtt_reference_ms_ = rtt_ms ? std::optional<std::uint32_t> {rtt_ms} : std::nullopt;
       settling_until_ = now + policy::settle_after_cut;
       inflated_since_.reset();
       clean_since_.reset();
@@ -459,6 +483,8 @@ namespace stream::abr {
         next = ceiling_kbps_;
       }
       last_increase_at_ = now;
+      increased_since_cut_ = true;
+      rtt_reference_ms_.reset();
       return emit(now, next, reason_e::recovery);
     }
 
@@ -491,5 +517,7 @@ namespace stream::abr {
     std::optional<recovery_t> recovery_;
     std::optional<time_point> last_decision_at_;
     std::optional<time_point> last_increase_at_;
+    bool increased_since_cut_ {false};  ///< A recovery step happened since the last cut.
+    std::optional<std::uint32_t> rtt_reference_ms_;  ///< Round trip time at the last cut, following its descent.
   };
 }  // namespace stream::abr
