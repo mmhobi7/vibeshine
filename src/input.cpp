@@ -1693,6 +1693,11 @@ namespace input {
     terminate_batch,  ///< Stop trying to batch with this entry
   };
 
+  /// Whether two scroll amounts point in opposite directions.
+  constexpr bool scroll_directions_differ(short a, short b) {
+    return (a < 0 && b > 0) || (a > 0 && b < 0);
+  }
+
   /**
    * @brief Batch two relative mouse messages.
    * @param dest The original packet to batch into.
@@ -1704,10 +1709,10 @@ namespace input {
     short deltaY;
 
     // Batching is safe as long as the result doesn't overflow a 16-bit integer
-    if (!__builtin_add_overflow(util::endian::big(dest->deltaX), util::endian::big(src->deltaX), &deltaX)) {
+    if (__builtin_add_overflow(util::endian::big(dest->deltaX), util::endian::big(src->deltaX), &deltaX)) {
       return batch_result_e::terminate_batch;
     }
-    if (!__builtin_add_overflow(util::endian::big(dest->deltaY), util::endian::big(src->deltaY), &deltaY)) {
+    if (__builtin_add_overflow(util::endian::big(dest->deltaY), util::endian::big(src->deltaY), &deltaY)) {
       return batch_result_e::terminate_batch;
     }
 
@@ -1743,8 +1748,12 @@ namespace input {
   batch_result_e batch(PNV_SCROLL_PACKET dest, PNV_SCROLL_PACKET src) {
     short scrollAmt;
 
+    // Never merge opposite directions: the sum would cancel scrolls the user made.
+    if (scroll_directions_differ(util::endian::big(dest->scrollAmt1), util::endian::big(src->scrollAmt1))) {
+      return batch_result_e::terminate_batch;
+    }
     // Batching is safe as long as the result doesn't overflow a 16-bit integer
-    if (!__builtin_add_overflow(util::endian::big(dest->scrollAmt1), util::endian::big(src->scrollAmt1), &scrollAmt)) {
+    if (__builtin_add_overflow(util::endian::big(dest->scrollAmt1), util::endian::big(src->scrollAmt1), &scrollAmt)) {
       return batch_result_e::terminate_batch;
     }
 
@@ -1763,8 +1772,12 @@ namespace input {
   batch_result_e batch(PSS_HSCROLL_PACKET dest, PSS_HSCROLL_PACKET src) {
     short scrollAmt;
 
+    // Never merge opposite directions: the sum would cancel scrolls the user made.
+    if (scroll_directions_differ(util::endian::big(dest->scrollAmount), util::endian::big(src->scrollAmount))) {
+      return batch_result_e::terminate_batch;
+    }
     // Batching is safe as long as the result doesn't overflow a 16-bit integer
-    if (!__builtin_add_overflow(util::endian::big(dest->scrollAmount), util::endian::big(src->scrollAmount), &scrollAmt)) {
+    if (__builtin_add_overflow(util::endian::big(dest->scrollAmount), util::endian::big(src->scrollAmount), &scrollAmt)) {
       return batch_result_e::terminate_batch;
     }
 
