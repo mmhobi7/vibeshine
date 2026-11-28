@@ -25,10 +25,11 @@ namespace nvhttp {
     virtual ~SunshineHTTPS() {
       // Try to send close_notify without waiting for the peer. This destructor
       // can run on the only HTTPS I/O thread after a response has been sent.
+      // On a blocking socket SSL_shutdown() waits for the peer's close_notify,
+      // which pooled clients (e.g. Moonlight for Android) never send, hanging
+      // every later HTTPS request. This applies on every platform, Windows too.
       SimpleWeb::error_code ec;
-#if defined(__linux__) && !defined(_WIN32)
       lowest_layer().non_blocking(true, ec);
-#endif
       if (!ec) shutdown(ec);
     }
   };
