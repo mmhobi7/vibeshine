@@ -2648,7 +2648,10 @@ namespace video {
         {"require_sw"s, &config::video.vt.vt_require_sw},
         {"realtime"s, &config::video.vt.vt_realtime},
         {"prio_speed"s, 1},
-        {"max_ref_frames"s, 1},
+        // H.264 needs two reference buffers: with one, VideoToolbox on Apple Silicon emits
+        // all-IDR output (~3x bitrate, frame drops); with automatic selection it stalls on M1.
+        // HEVC and AV1 keep max_ref_frames=1.
+        {"max_ref_frames"s, 2},
       },
       {},  // SDR-specific options
       {},  // HDR-specific options
@@ -2660,7 +2663,7 @@ namespace video {
       },
       "h264_videotoolbox"s,
     },
-    DEFAULT
+    PARALLEL_ENCODING
   };
 #endif
 
