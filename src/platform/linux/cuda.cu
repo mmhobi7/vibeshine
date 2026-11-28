@@ -315,8 +315,10 @@ namespace cuda {
     viewport.width = out_width_f;
     viewport.height = out_height_f;
 
-    viewport.offsetX = offsetX_f;
-    viewport.offsetY = offsetY_f;
+    // NV12 stores one interleaved U,V pair per two pixels and two rows, so an odd
+    // letterbox offset would shift every pair a byte and swap U and V (red/blue).
+    viewport.offsetX = static_cast<int>(offsetX_f) & ~1;
+    viewport.offsetY = static_cast<int>(offsetY_f) & ~1;
 
     scale = 1.0f / scalar;
   }
