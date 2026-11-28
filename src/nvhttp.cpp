@@ -3666,6 +3666,7 @@ namespace nvhttp {
       }
       add_cert->raise(std::move(x509));
       tree.put("root.paired", 1);
+      sess.completion.state->finish(true);
     } else if (!decision.failure_message.empty()) {
       fail_pair(sess, tree, std::string {decision.failure_message});
       return;
@@ -3905,7 +3906,7 @@ namespace nvhttp {
   }
 
   bool pin(std::string pin, std::string name) {
-    std::lock_guard pairing_lock {pairing_sessions_mutex};
+    std::unique_lock pairing_lock {pairing_sessions_mutex};
     pt::ptree tree;
     expire_pairing_sessions_locked(std::chrono::steady_clock::now());
     if (map_id_sess.empty()) {
@@ -3946,6 +3947,10 @@ namespace nvhttp {
     }
 
     getservercert(sess, tree, pin);
+    if (tree.get("root.paired", 0) != 1) {
+      // getservercert() failed and fail_pair() already erased the session: `sess` is gone.
+      return false;
+    }
 
     if (!name.empty()) {
       if (is_placeholder_client_name(name)) {
@@ -3974,8 +3979,34 @@ namespace nvhttp {
 
     // reset async_response
     async_response = std::decay_t<decltype(async_response.left())>();
-    // response to the current request
-    return true;
+
+    // The server certificate only starts the handshake; Moonlight proves it used
+    // the same PIN in the following phases. Wait for that outcome so a wrong PIN
+    // is reported as a failure instead of success.
+    const auto completion = sess.completion.state;
+    // ping_timeout may be 0 or negative (disabled); still bound how long this HTTP handler waits.
+    const auto wait = config::stream.ping_timeout > std::chrono::milliseconds::zero() ? config::stream.ping_timeout : std::chrono::milliseconds {10'000};
+    const auto deadline = std::min(sess.created_at + pairing_session_expiry, std::chrono::steady_clock::now() + wait);
+    pairing_lock.unlock();
+    {
+      std::unique_lock completion_lock {completion->mutex};
+      if (completion->condition.wait_until(completion_lock, deadline, [&completion] {
+            return completion->result.has_value();
+          })) {
+        return *completion->result;
+      }
+    }
+
+    // No answer in time: retire this handshake so a late client step cannot complete it.
+    pairing_lock.lock();
+    for (auto session = map_id_sess.begin(); session != map_id_sess.end(); ++session) {
+      if (session->second.completion.state == completion) {
+        map_id_sess.erase(session);
+        break;
+      }
+    }
+    BOOST_LOG(warning) << "PIN submitted but the client did not complete pairing in time";
+    return false;
   }
 
   template<class T>

@@ -7,6 +7,8 @@
 
 // standard includes
 #include <chrono>
+#include <condition_variable>
+#include <memory>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -14,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 // lib includes
 #include <boost/property_tree/ptree.hpp>
@@ -87,8 +90,57 @@ namespace nvhttp {
     CLIENTPAIRINGSECRET  ///< Sunshine is in the client pairing secret phase
   };
 
+  /**
+   * @brief Final outcome of one pairing handshake, shared with a PIN submitter waiting on it.
+   */
+  struct pairing_completion_t {
+    std::mutex mutex;
+    std::condition_variable condition;
+    std::optional<bool> result;
+
+    /// Publish the outcome once; later calls are ignored.
+    void finish(bool success) {
+      {
+        std::lock_guard lock {mutex};
+        if (result) {
+          return;
+        }
+        result = success;
+      }
+      condition.notify_all();
+    }
+  };
+
+  /**
+   * @brief Owns a session's completion and reports failure if the session ends without success.
+   *
+   * Every way a pairing session ends (wrong PIN, protocol failure, expiry,
+   * replacement, cancellation) erases it from the session map, so finishing
+   * on destruction covers them all.
+   */
+  struct pairing_completion_owner_t {
+    std::shared_ptr<pairing_completion_t> state = std::make_shared<pairing_completion_t>();
+
+    pairing_completion_owner_t() = default;
+    pairing_completion_owner_t(const pairing_completion_owner_t &) = delete;
+    pairing_completion_owner_t &operator=(const pairing_completion_owner_t &) = delete;
+    pairing_completion_owner_t(pairing_completion_owner_t &&other) noexcept:
+        state {std::exchange(other.state, nullptr)} {}
+    pairing_completion_owner_t &operator=(pairing_completion_owner_t &&other) noexcept {
+      if (this != &other) {
+        if (state) state->finish(false);
+        state = std::exchange(other.state, nullptr);
+      }
+      return *this;
+    }
+    ~pairing_completion_owner_t() {
+      if (state) state->finish(false);
+    }
+  };
+
   struct pair_session_t {
     std::chrono::steady_clock::time_point created_at = std::chrono::steady_clock::now();
+    pairing_completion_owner_t completion;  ///< Lets pin() return whether the handshake actually succeeded.
 
     struct {
       std::string uniqueID = {};

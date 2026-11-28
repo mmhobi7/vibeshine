@@ -4643,6 +4643,7 @@ namespace confighttp {
       _pin = std::stoi(pin);
       if (_pin < 0 || _pin > 9999) {
         bad_request(response, request, "PIN must be between 0000 and 9999");
+        return;
       }
 
       output_tree["status"] = nvhttp::pin(pin, name);
