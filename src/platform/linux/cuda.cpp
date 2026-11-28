@@ -74,13 +74,18 @@ namespace cuda {
 
   inline static int check(CUresult result, const std::string_view &sv) {
     if (result != CUDA_SUCCESS) {
-      const char *name;
-      const char *description;
+      // The lookups can fail (e.g. an unknown result code) and leave the pointers
+      // unset; streaming an uninitialized pointer here could crash while logging.
+      const char *name = nullptr;
+      const char *description = nullptr;
+      if (cdf->cuGetErrorName(result, &name) != CUDA_SUCCESS || !name) {
+        name = "Unknown CUDA error";
+      }
+      if (cdf->cuGetErrorString(result, &description) != CUDA_SUCCESS || !description) {
+        description = "No error description available";
+      }
 
-      cdf->cuGetErrorName(result, &name);
-      cdf->cuGetErrorString(result, &description);
-
-      BOOST_LOG(error) << sv << name << ':' << description;
+      BOOST_LOG(error) << sv << name << " ("sv << static_cast<int>(result) << "): "sv << description;
       return -1;
     }
 
