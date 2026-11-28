@@ -2047,6 +2047,10 @@ namespace proc {
         if (!(_app.cmd.empty() && ec == std::errc::permission_denied)) {
           return -1;
         }
+        // Skip the child that never started, and don't leave its launch error in `ec`
+        // for the commands and detached processes that follow.
+        ec.clear();
+        continue;
       }
 
       child.wait(ec);
