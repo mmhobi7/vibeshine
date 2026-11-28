@@ -1035,6 +1035,7 @@ export const settingsCategories: SettingsCategory[] = [
           number('ping_timeout', { min: 0, step: 1 }),
           number('control_peer_timeout', { min: 0, max: 86399999, step: 1 }),
           number('packetsize', { min: 0, max: 65535, step: 1 }),
+          boolean('dscp_tagging'),
         ],
       },
       {
@@ -1260,6 +1261,7 @@ export const settingsDefaults: Record<string, unknown> = {
   lan_encryption_mode: 0,
   wan_encryption_mode: 1,
   packetsize: 0,
+  dscp_tagging: true,
   csrf_allowed_origins: '',
   system_tray: true,
   notify_pre_releases: true,

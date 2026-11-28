@@ -293,6 +293,7 @@ namespace config {
     int wan_encryption_mode;
 
     int packetsize;  ///< Host cap on the client's video packet size (bytes) for low-MTU links; 0 = no cap.
+    bool dscp_tagging;  ///< Allow DSCP tagging of audio and video traffic when requested by the client.
   };
 
   struct nvhttp_t {
