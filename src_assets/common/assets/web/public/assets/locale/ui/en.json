@@ -1707,7 +1707,7 @@
           "label": "Video encoder"
         },
         "fec_percentage": {
-          "description": "Adds recovery packets to each video frame. The 20% default handles ordinary packet loss; higher values use more bandwidth.",
+          "description": "Adds recovery packets to each video frame. The 20% default handles ordinary packet loss; higher values use more bandwidth, and 0 turns recovery off.",
           "label": "Network recovery (FEC)"
         },
         "dd_use_sunshine_virtual_display_driver": {
