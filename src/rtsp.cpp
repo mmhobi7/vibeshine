@@ -1864,7 +1864,9 @@ namespace rtsp_stream {
        */
       if (x == audio::SURROUND51 || x == audio::SURROUND71) {
         std::copy_n(mapping_p, stream_config.channelCount, mapping);
-        std::rotate(mapping + 3, mapping + 4, mapping + audio::MAX_STREAM_CONFIG);
+        // Rotate over the advertised channels: MAX_STREAM_CONFIG (6) is the number of
+        // configurations and would leave a 7.1 mapping's last two channels unrotated.
+        std::rotate(mapping + 3, mapping + 4, mapping + stream_config.channelCount);
 
         mapping_p = mapping;
       }
