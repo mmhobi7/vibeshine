@@ -4009,6 +4009,36 @@ namespace nvhttp {
     return false;
   }
 
+#ifndef _WIN32
+  /**
+   * @brief Probe the encoders for a stream about to start, giving displays up to 10 seconds to light up.
+   *
+   * A launch request can find every display off (power saving), and whatever wakes it (often a host
+   * service reacting to that same request) needs a moment; HDMI monitors take a second or two.
+   * Refusing at once made the first request after the screens blanked always fail. A display that
+   * appears during the probe gets the encoders probed once more, so they match the woken display.
+   * Windows hosts ensure a capture display before probing instead.
+   * @return 0 once an encoder works, nonzero if none does within the wait.
+   */
+  static int probe_encoders_for_stream() {
+    const auto has_display = [] {
+      return !platf::display_names(platf::mem_type_e::system).empty();
+    };
+    const bool display_before = has_display();
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    int result;
+    while ((result = video::probe_encoders()) != 0 && std::chrono::steady_clock::now() < deadline) {
+      BOOST_LOG(info) << "No working encoder yet (a display waking up?): trying again"sv;
+      std::this_thread::sleep_for(500ms);
+    }
+    if (!display_before && has_display()) {
+      BOOST_LOG(info) << "A display appeared while probing: probing the encoders again"sv;
+      result = video::probe_encoders();
+    }
+    return result;
+  }
+#endif
+
   template<class T>
   void serverinfo(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
     print_req<T>(request);
@@ -5327,7 +5357,7 @@ launch_session->exact_target_hold.reset();
         BOOST_LOG(debug) << "Launch encoder probe skipped (matching selected-GPU cache).";
       }
 #else
-      bool encoder_probe_failed = video::probe_encoders();
+      bool encoder_probe_failed = probe_encoders_for_stream();
 #endif
 
       if (encoder_probe_failed) {
@@ -5983,7 +6013,7 @@ launch_session->exact_target_hold.reset();
         BOOST_LOG(debug) << "Resume encoder probe skipped (matching selected-GPU cache).";
       }
 #else
-      bool encoder_probe_failed = video::probe_encoders();
+      bool encoder_probe_failed = probe_encoders_for_stream();
 #endif
 
       if (encoder_probe_failed) {
