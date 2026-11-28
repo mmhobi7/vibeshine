@@ -244,14 +244,46 @@ namespace platf::audio {
 
   class co_init_t: public deinit_t {
   public:
-    co_init_t() {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
-    }
+    co_init_t() = default;
 
     ~co_init_t() override {
-      CoUninitialize();
+      // Only balance a successful initialization; RPC_E_CHANGED_MODE means the
+      // thread already has an apartment we must not tear down.
+      if (SUCCEEDED(status_)) {
+        CoUninitialize();
+      }
     }
+
+    /// Result returned by `CoInitializeEx()` for this thread.
+    [[nodiscard]] HRESULT status() const {
+      return status_;
+    }
+
+  private:
+    HRESULT status_ {CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY)};
   };
+
+  /// Whether a COM initialization result leaves COM usable on the calling thread.
+  [[nodiscard]] bool is_com_available(HRESULT status) {
+    return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE;
+  }
+
+  /**
+   * @brief Keep COM initialized for the lifetime of the current audio thread.
+   *
+   * WASAPI and policy-config calls can run on threads that never initialized
+   * COM; that usually works through the implicit MTA but fails with
+   * CO_E_NOTINITIALIZED on some systems (e.g. VMware guests).
+   */
+  [[nodiscard]] bool initialize_com_for_audio_thread() {
+    thread_local co_init_t co_init;
+    const auto status = co_init.status();
+    if (!is_com_available(status)) {
+      BOOST_LOG(error) << "Couldn't initialize COM for audio capture: [0x"sv << util::hex(status).to_string_view() << ']';
+      return false;
+    }
+    return true;
+  }
 
   class prop_var_t {
   public:
@@ -676,6 +708,10 @@ namespace platf::audio {
       if (!audio_event) {
         BOOST_LOG(error) << "Couldn't create Event handle"sv;
 
+        return -1;
+      }
+
+      if (!initialize_com_for_audio_thread()) {
         return -1;
       }
 
@@ -3024,6 +3060,10 @@ namespace platf::audio {
     }
 
     int init() {
+      if (!initialize_com_for_audio_thread()) {
+        return -1;
+      }
+
       auto status = CoCreateInstance(
         CLSID_CPolicyConfigClient,
         nullptr,
