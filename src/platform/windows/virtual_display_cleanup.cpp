@@ -3,6 +3,7 @@
 #ifdef _WIN32
 
   #include "display_helper_integration.h"
+  #include "src/display_handoff_policy.h"
   #include "src/platform/windows/display_helper_borrow_native.h"
   #include "src/logging.h"
   #include "src/platform/windows/impersonating_display_device.h"
@@ -22,6 +23,7 @@
   #include <mutex>
   #include <string>
   #include <thread>
+  #include <vector>
 
 namespace platf::virtual_display_cleanup {
   namespace {
@@ -130,6 +132,50 @@ namespace platf::virtual_display_cleanup {
     }
   }  // namespace
 
+  namespace {
+    bool is_physical_output(const display_device::EnumeratedDevice &output) {
+      return !output.m_device_id.empty() &&
+             !VDISPLAY::is_virtual_display_monitor_path(platf::from_utf8(output.m_monitor_device_path)) &&
+             !(output.m_edid && (output.m_edid->m_manufacturer_id == "SDD" || output.m_edid->m_manufacturer_id == "SMK"));
+    }
+
+    // Removing the only active display leaves Windows with none until the
+    // asynchronous REVERT lands, and a game still presenting through that gap
+    // can hang the GPU (DXGI_ERROR_DEVICE_HUNG). An exclusive layout is exactly
+    // that case, so hand the desktop to the connected physical outputs first;
+    // the helper's REVERT still restores the exact saved layout afterwards.
+    void hand_off_to_physical_outputs(const std::string &reason_text) {
+      try {
+        auto api = std::make_shared<display_device::WinApiLayer>();
+        auto win_dd = std::make_shared<display_device::WinDisplayDevice>(api);
+        display_device::ImpersonatingDisplayDevice device {win_dd};
+        const auto outputs = device.enumAvailableDevices();
+        if (std::ranges::any_of(outputs, [](const auto &output) { return is_physical_output(output) && output.m_info.has_value(); })) {
+          return;
+        }
+        std::vector<display_handoff::output_t> connected;
+        for (const auto &output : outputs) {
+          connected.push_back({output.m_device_id, !is_physical_output(output)});
+        }
+        const auto topology = display_handoff::before_virtual_removal({}, connected);
+        if (topology.empty()) {
+          return;
+        }
+        if (device.setTopology(topology)) {
+          BOOST_LOG(info) << "Virtual display cleanup: no physical output was active; handed the desktop to "
+                          << topology.size() << " connected physical output(s) before removal (reason=" << reason_text << ").";
+        } else {
+          BOOST_LOG(warning) << "Virtual display cleanup: could not activate a physical output before removal (reason="
+                             << reason_text << ").";
+        }
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "Virtual display cleanup: physical handoff failed: " << e.what();
+      } catch (...) {
+        BOOST_LOG(warning) << "Virtual display cleanup: physical handoff failed.";
+      }
+    }
+  }  // namespace
+
   cleanup_result_t run(
     const std::string_view reason,
     const bool enforce_db_restore,
@@ -221,6 +267,9 @@ namespace platf::virtual_display_cleanup {
           VDISPLAY::cleanup_retained_ensure_display();
           break;
         case cleanup_step_t::explicit_display_remove: {
+          if (had_active_virtual_display) {
+            hand_off_to_physical_outputs(reason_text);
+          }
           const bool specific_display_removed = remove_specific_virtual_display(virtual_display_guid_bytes);
           const bool tracked_displays_removed = VDISPLAY::removeAllVirtualDisplays();
           result.virtual_displays_removed = specific_display_removed && tracked_displays_removed;
@@ -252,11 +301,7 @@ namespace platf::virtual_display_cleanup {
       auto api = std::make_shared<display_device::WinApiLayer>();
       auto win_dd = std::make_shared<display_device::WinDisplayDevice>(api);
       display_device::ImpersonatingDisplayDevice device {win_dd};
-      const auto physical = [](const display_device::EnumeratedDevice &output) {
-        return !output.m_device_id.empty() &&
-               !VDISPLAY::is_virtual_display_monitor_path(platf::from_utf8(output.m_monitor_device_path)) &&
-               !(output.m_edid && (output.m_edid->m_manufacturer_id == "SDD" || output.m_edid->m_manufacturer_id == "SMK"));
-      };
+      const auto physical = is_physical_output;
       const auto active = [&](const auto &outputs) {
         return std::ranges::any_of(outputs, [&](const auto &output) { return physical(output) && output.m_info.has_value(); });
       };
