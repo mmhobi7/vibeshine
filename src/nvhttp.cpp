@@ -51,6 +51,7 @@
 #endif
 #include "display_device.h"
 #include "display_helper_integration.h"
+#include "display_handoff_policy.h"
 #include "file_handler.h"
 #include "globals.h"
 #include "hardware_metrics.h"
@@ -350,6 +351,16 @@ namespace nvhttp {
       remote_display_topology::instance().set_physical_baseline(std::move(baseline));
     }
 
+    std::vector<display_handoff::output_t> connected_outputs() {
+      std::vector<display_handoff::output_t> outputs;
+      const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
+      if (!devices) return outputs;
+      for (const auto &device : *devices) {
+        outputs.push_back({device.m_device_id, VDISPLAY::is_virtual_display_output(device.m_device_id)});
+      }
+      return outputs;
+    }
+
     bool apply_remote_monitor_composition(const std::vector<remote_display_topology::node_t> &nodes) {
       display_helper_integration::DisplayTopologyDefinition topology;
       const auto physical = display_helper_integration::capture_physical_topology();
@@ -371,6 +382,15 @@ namespace nvhttp {
         if (!has_device(device_id)) topology.topology.push_back({device_id});
         topology.monitor_positions.emplace(device_id, display_device::Point {node.x, node.y});
         if (node.primary) topology.primary_device = device_id;
+      }
+
+      // An exclusive layout leaves no physical output active, so retiring its
+      // last screen would compose nothing and leave Windows without a display.
+      if (const auto handoff = display_handoff::before_virtual_removal(topology.topology, connected_outputs());
+          handoff != topology.topology) {
+        BOOST_LOG(info) << "Display helper: no output would remain active; handing the desktop to "
+                        << handoff.size() << " connected physical output(s) before removing the virtual display.";
+        topology.topology = handoff;
       }
       return display_helper_integration::apply_remote_composed_topology(topology);
     }
