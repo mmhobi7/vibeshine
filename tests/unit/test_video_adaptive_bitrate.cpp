@@ -422,3 +422,76 @@ TEST(AdaptiveBitrate, WindowSummaryReportsTheEvidence) {
   EXPECT_EQ(w.rtt_ms, 3u);
   EXPECT_EQ(w.baseline_rtt_ms, 3u);
 }
+
+namespace {
+  struct capped_run_t {
+    int loss_cuts = 0;
+    double mean_kbps = 0;
+    std::uint32_t peak_kbps = 0;
+  };
+
+  /// `windows` windows on a path that loses whenever the target exceeds `capacity`.
+  capped_run_t run_capped(harness_t &h, std::uint32_t capacity, int windows) {
+    capped_run_t r;
+    double sum = 0;
+    for (int i = 0; i < windows; ++i) {
+      const auto d = h.abr.target_kbps() > capacity ? h.loss_window() : h.clean_window();
+      if (d && d->reason == reason_e::loss) {
+        ++r.loss_cuts;
+      }
+      sum += h.abr.target_kbps();
+      r.peak_kbps = std::max(r.peak_kbps, h.abr.target_kbps());
+    }
+    r.mean_kbps = sum / windows;
+    return r;
+  }
+}  // namespace
+
+TEST(AdaptiveBitrate, ASingleLossEpisodeRemembersNothing) {
+  harness_t h;
+  h.run_clean(4);
+  h.loss_window();
+  ASSERT_TRUE(h.loss_window());
+  EXPECT_FALSE(h.abr.remembered_loss_kbps());
+  EXPECT_EQ(h.abr.limit_kbps(h.now), ceiling);
+}
+
+TEST(AdaptiveBitrate, RepeatedLossAtTheSameRateIsRemembered) {
+  // A WAN path that tops out at 42 Mbps under an 80 Mbps ceiling, as measured:
+  // without memory recovery returned to the losing rate about every 50 s.
+  harness_t h;
+  h.run_clean(4);
+  run_capped(h, 42'000, 2 * 180);  // learn the path: 3 min
+  ASSERT_TRUE(h.abr.remembered_loss_kbps());
+  EXPECT_NEAR(double(*h.abr.remembered_loss_kbps()), 44'000.0, 6'000.0);
+
+  // The next 10 min. Without memory the same simulation cuts 29 times.
+  const auto r = run_capped(h, 42'000, 2 * 600);
+  EXPECT_LE(r.loss_cuts, 6);  // at most one every ~100 s
+  EXPECT_GT(r.mean_kbps, 34'000.0);  // still close to what the path carries
+  EXPECT_LT(r.peak_kbps, 50'000u);
+}
+
+TEST(AdaptiveBitrate, APathThatGetsFasterIsFoundAgain) {
+  harness_t h;
+  h.run_clean(4);
+  run_capped(h, 42'000, 2 * 180);
+  ASSERT_TRUE(h.abr.remembered_loss_kbps());
+  // The bottleneck goes away: within 6 minutes the ceiling is reached again.
+  run_capped(h, 1'000'000, 2 * 360);
+  EXPECT_EQ(h.abr.target_kbps(), ceiling);
+}
+
+TEST(AdaptiveBitrate, LossWellAboveTheRememberedRateStartsOver) {
+  harness_t h;
+  h.run_clean(4);
+  run_capped(h, 42'000, 2 * 180);
+  ASSERT_TRUE(h.abr.remembered_loss_kbps());
+  // The path got faster and now loses only at 70 Mbps: one loss there is a new,
+  // unconfirmed rate, so the old limit no longer applies.
+  run_capped(h, 1'000'000, 2 * 300);
+  run_capped(h, 70'000, 2 * 60);
+  if (const auto lost_at = h.abr.remembered_loss_kbps()) {
+    EXPECT_GT(*lost_at, 60'000u);
+  }
+}

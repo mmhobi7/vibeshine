@@ -1705,6 +1705,10 @@ namespace stream {
                     << " ms, unrecoverable blocks "sv << window.unrecoverable_blocks << ", recovered packets "sv << window.recovered_packets
                     << '/' << window.packets_sent << ", frame loss requests "sv << window.frame_loss_requests << ", send failures "sv
                     << window.send_failures << ')';
+    if (const auto lost_at = controller.remembered_loss_kbps()) {
+      BOOST_LOG(debug) << "Adaptive bitrate: path repeatedly lost at ~"sv << *lost_at << " kbps; recovery limited to "sv
+                       << controller.limit_kbps(now) << " kbps"sv;
+    }
     // The sender and adaptive pacing size their budgets from the encoder bitrate.
     session->video.pacing_bitrate_kbps.store(static_cast<int>(decision->kbps), std::memory_order_relaxed);
     session->video.adaptive_bitrate_events->raise(static_cast<int>(decision->kbps));

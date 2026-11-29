@@ -25,6 +25,14 @@
  *   decreases within one congestion episode keep the rate where it began.
  * - Delay cuts judge the plateau, not the slope: while the round trip time is
  *   still falling after a cut, the queue is draining and no further cut follows.
+ * - A path with a hard capacity loses at the same rate every time: CUBIC
+ *   flattens at the rate held before the cut, which is the rate that lost, so
+ *   every recovery ends in another loss burst (on one WAN path: cuts at 41-44
+ *   Mbps every ~50 s). When a loss cut repeats near the previous one's rate,
+ *   that rate is remembered. Recovery then holds `memory_margin` of it for
+ *   `memory_hold`, after which the limit grows by `memory_growth` per
+ *   `memory_growth_period`, so a path that got faster is found again within a
+ *   few minutes. A single loss episode remembers nothing.
  *
  * The control thread feeds block reports and loss requests as they arrive and
  * calls tick() from its loop. The controller is not thread-safe: callers
@@ -102,6 +110,19 @@ namespace stream::abr {
     inline constexpr std::uint32_t live_step_divisor = 100;
     /// Smallest increase worth rebuilding the encoder for, as a fraction of the target (1/10).
     inline constexpr std::uint32_t rebuild_step_divisor = 10;
+
+    /// A loss cut at no more than this multiple of the remembered loss rate repeats it...
+    inline constexpr double memory_match = 1.15;
+    /// ...and confirms an unconfirmed loss rate if it came within this long.
+    inline constexpr auto memory_confirm_within = 180s;
+    /// Recovery holds this fraction of a confirmed loss rate...
+    inline constexpr double memory_margin = 0.9;
+    /// ...for this long after the last loss cut...
+    inline constexpr auto memory_hold = 90s;
+    /// ...then the limit grows by this fraction...
+    inline constexpr double memory_growth = 0.04;
+    /// ...per this period.
+    inline constexpr auto memory_growth_period = 10s;
   }  // namespace policy
 
   /// Cumulative counters the control loop samples; other threads only increment them.
@@ -263,6 +284,31 @@ namespace stream::abr {
       return baseline_rtt();
     }
 
+    /**
+     * @brief The highest rate recovery may reach now: the ceiling, or less while
+     * a confirmed loss rate is remembered.
+     */
+    std::uint32_t limit_kbps(time_point now) const {
+      if (!loss_level_ || !loss_level_->confirmed) {
+        return ceiling_kbps_;
+      }
+      const double past_hold = std::chrono::duration<double>(now - loss_level_->at - policy::memory_hold).count();
+      const double periods = std::max(past_hold, 0.0) / std::chrono::duration<double>(policy::memory_growth_period).count();
+      const double limit = loss_level_->kbps * policy::memory_margin * std::pow(1.0 + policy::memory_growth, periods);
+      if (limit >= ceiling_kbps_) {
+        return ceiling_kbps_;
+      }
+      return std::max(round_kbps(limit), floor_kbps_);
+    }
+
+    /// The confirmed loss rate recovery stays under, if any.
+    std::optional<std::uint32_t> remembered_loss_kbps() const {
+      if (!loss_level_ || !loss_level_->confirmed) {
+        return std::nullopt;
+      }
+      return round_kbps(loss_level_->kbps);
+    }
+
     /// The window that produced the latest tick() result, for logging.
     const window_summary_t &last_window() const {
       return last_window_;
@@ -305,9 +351,22 @@ namespace stream::abr {
       last_increase_at_.reset();
       increased_since_cut_ = false;
       rtt_reference_ms_.reset();
+      loss_level_.reset();
       window_ = {};
       window_start_ = now;
       last_counters_ = counters;
+    }
+
+    /// A loss cut that starts a congestion episode happened at `kbps`.
+    void remember_loss(time_point now, std::uint32_t kbps) {
+      const bool repeats = loss_level_ && kbps <= loss_level_->kbps * policy::memory_match &&
+                           (loss_level_->confirmed || now - loss_level_->at <= policy::memory_confirm_within);
+      if (repeats) {
+        loss_level_ = loss_level_t {(loss_level_->kbps + kbps) / 2.0, now, true};
+      } else {
+        // First loss, or loss well above the remembered rate: the path changed.
+        loss_level_ = loss_level_t {double(kbps), now, false};
+      }
     }
 
     window_summary_t close_window(time_point now, const counters_t &counters, std::uint32_t rtt_ms) {
@@ -432,6 +491,11 @@ namespace stream::abr {
       if (next >= target_kbps_) {
         return std::nullopt;
       }
+      // Only the cut that starts an episode says where the path lost; later
+      // cuts in the same episode are below it while the queue drains.
+      if (reason != reason_e::delay && (increased_since_cut_ || target_kbps_ >= recovery_target_kbps_)) {
+        remember_loss(now, target_kbps_);
+      }
       if (target_kbps_ >= recovery_target_kbps_) {
         recovery_target_kbps_ = target_kbps_;
       } else if (increased_since_cut_) {
@@ -452,7 +516,8 @@ namespace stream::abr {
     }
 
     std::optional<decision_t> increase(time_point now) {
-      if (target_kbps_ >= ceiling_kbps_ || !decision_allowed(now)) {
+      const auto limit = limit_kbps(now);
+      if (target_kbps_ >= limit || !decision_allowed(now)) {
         return std::nullopt;
       }
       const auto interval = applied_live_ ? policy::live_increase_interval : policy::rebuild_increase_interval;
@@ -467,20 +532,20 @@ namespace stream::abr {
       // L when t = K, then probes above L.
       const double t = std::chrono::duration<double>(now - recovery_->start).count();
       const double k = std::chrono::duration<double>(policy::cubic_recovery).count();
-      const double l = recovery_target_kbps_;
-      const double t0 = recovery_->from_kbps;
+      const double l = std::min<double>(recovery_target_kbps_, limit);
+      const double t0 = std::min(recovery_->from_kbps, l);
       const double curve = l + (l - t0) * std::pow((t - k) / k, 3);
-      auto next = round_kbps(std::clamp(curve, double(target_kbps_), double(ceiling_kbps_)));
+      auto next = round_kbps(std::clamp(curve, double(target_kbps_), double(limit)));
 
       const auto min_step = applied_live_ ? std::max<std::uint32_t>(ceiling_kbps_ / policy::live_step_divisor, 100) :
                                             std::max<std::uint32_t>(target_kbps_ / policy::rebuild_step_divisor, 100);
-      if (next < ceiling_kbps_ && next < target_kbps_ + min_step) {
+      if (next < limit && next < target_kbps_ + min_step) {
         // Not worth an encoder change yet, but the curve keeps advancing. Near
-        // the ceiling, finish the climb instead of stalling a step short.
-        if (ceiling_kbps_ - target_kbps_ > min_step) {
+        // the limit, finish the climb instead of stalling a step short.
+        if (limit - target_kbps_ > min_step) {
           return std::nullopt;
         }
-        next = ceiling_kbps_;
+        next = limit;
       }
       last_increase_at_ = now;
       increased_since_cut_ = true;
@@ -491,6 +556,12 @@ namespace stream::abr {
     struct recovery_t {
       time_point start;
       double from_kbps;
+    };
+
+    struct loss_level_t {
+      double kbps;  ///< Rate the path lost at (averaged over repeats).
+      time_point at;  ///< When it last lost there.
+      bool confirmed;  ///< Lost there at least twice.
     };
 
     bool enabled_ {false};
@@ -519,5 +590,6 @@ namespace stream::abr {
     std::optional<time_point> last_increase_at_;
     bool increased_since_cut_ {false};  ///< A recovery step happened since the last cut.
     std::optional<std::uint32_t> rtt_reference_ms_;  ///< Round trip time at the last cut, following its descent.
+    std::optional<loss_level_t> loss_level_;  ///< Where the path last lost, for repeated-loss memory.
   };
 }  // namespace stream::abr
