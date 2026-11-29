@@ -18,11 +18,17 @@
 #include <vector>
 
 namespace pyrowave::policy {
+  /// Bytes of frame header before the frame in its first shard: the 8-byte short
+  /// frame header (protocol::FRAME_HEADER_BYTES), plus 8 with capture timing
+  /// (src/capture_timing.h). Record alignment is relative to the shard stream.
+  inline constexpr std::size_t DEFAULT_FRAME_HEADER_BYTES = 8;
+  inline constexpr std::size_t CAPTURE_TIMING_FRAME_HEADER_BYTES = 16;
+
   /// Frame payload capacity from the negotiated packet size and video header fields.
-  std::size_t max_frame_bytes(int packetsize, bool critical_fec = false);
+  std::size_t max_frame_bytes(int packetsize, bool critical_fec = false, std::size_t frame_header_bytes = DEFAULT_FRAME_HEADER_BYTES);
 
   /// Codec budget leaving enough space for compatibility packet length prefixes.
-  std::size_t max_bitstream_bytes(int packetsize, bool length_prefixed, bool critical_fec = false);
+  std::size_t max_bitstream_bytes(int packetsize, bool length_prefixed, bool critical_fec = false, std::size_t frame_header_bytes = DEFAULT_FRAME_HEADER_BYTES);
 
   /// Packets per pacing quantum, using the routed link speed or stream bitrate.
   /// A client-calibrated pace replaces the default 80% link headroom; neither
@@ -105,6 +111,7 @@ namespace pyrowave::policy {
    *
    * @param shard_payload Result of shard_payload_bytes(); 0 copies the bitstream unchanged.
    * @param frame_limit If set, omit padding when it would exceed this capacity.
+   * @param frame_header_bytes Frame header bytes preceding the frame in its first shard.
    * @return Statistics, or std::nullopt when `bitstream` is not a valid PyroWave frame
    *         (nothing is appended then).
    */
@@ -112,7 +119,8 @@ namespace pyrowave::policy {
     std::span<const std::uint8_t> bitstream,
     std::size_t shard_payload,
     std::vector<std::uint8_t> &out,
-    std::size_t frame_limit = 0
+    std::size_t frame_limit = 0,
+    std::size_t frame_header_bytes = DEFAULT_FRAME_HEADER_BYTES
   );
 
   /// Append a length-prefixed frame (`[u32 LE count] { [u32 LE size] [bytes] }`) to `out`.
@@ -151,13 +159,13 @@ namespace pyrowave::policy {
    * FRAME_HEADER_BYTES. A record here is a sequence header, block or padding record.
    * @return One entry per shard, or empty when the frame cannot be walked.
    */
-  std::vector<bool> record_start_shards(std::span<const std::uint8_t> frame, std::size_t shard_payload);
+  std::vector<bool> record_start_shards(std::span<const std::uint8_t> frame, std::size_t shard_payload, std::size_t frame_header_bytes = DEFAULT_FRAME_HEADER_BYTES);
 
   /**
    * @brief Parse a record-framed frame the way a receiver does.
    * @param shard_payload Shard size used for the alignment statistics; 0 skips them.
    */
-  record_frame_info_t inspect_record_frame(std::span<const std::uint8_t> frame, std::size_t shard_payload);
+  record_frame_info_t inspect_record_frame(std::span<const std::uint8_t> frame, std::size_t shard_payload, std::size_t frame_header_bytes = DEFAULT_FRAME_HEADER_BYTES);
 
   /// One FEC block of a PyroWave frame.
   struct fec_block_t {

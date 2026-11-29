@@ -66,6 +66,10 @@ namespace stream {
 
     uint32_t encryptionFlagsEnabled;
 
+    // The client asked for capture timing v1 (src/capture_timing.h): every short
+    // frame header carries the capture time and clock probes are answered.
+    bool captureTiming = false;
+
     std::optional<int> gcmap;
     bool gcpersist = false;
     input::guide_button_config_t guide_button;

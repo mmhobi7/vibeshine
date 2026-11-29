@@ -56,6 +56,7 @@ extern "C" {
 #include "platform/common.h"
 #include "process.h"
 #include "pyrowave_policy.h"
+#include "capture_timing.h"
 #include "pyrowave_bandwidth.h"
 #include "pyrowave_protocol.h"
 #include "remote_display_topology.h"
@@ -588,9 +589,23 @@ namespace stream {
       return 0;
     }
 
+    /// Unreliable, unsequenced send on channel 0 (capture timing clock replies).
+    int send_unsequenced(const std::string_view &payload, net::peer_t peer) {
+      auto packet = enet_packet_create(payload.data(), payload.size(), ENET_PACKET_FLAG_UNSEQUENCED);
+      if (!packet) return -1;
+      if (enet_peer_send(peer, 0, packet)) {
+        enet_packet_destroy(packet);
+        return -1;
+      }
+      return 0;
+    }
+
     void flush() {
       enet_host_flush(_host.get());
     }
+
+    // When the packet being handled arrived (taken before decryption), for clock probes.
+    std::chrono::steady_clock::time_point last_receive_time {};
 
     // Callbacks
     std::unordered_map<std::uint16_t, std::function<void(session_t *, const std::string_view &)>> _map_type_cb;
@@ -740,6 +755,7 @@ namespace stream {
       std::array<std::atomic_bool, platf::MAX_GAMEPADS> vigem_rumble_send_success_logged {};
       std::array<std::atomic_bool, platf::MAX_GAMEPADS> vigem_rumble_send_failure_logged {};
       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;
+      std::optional<std::chrono::steady_clock::time_point> last_capture_clock_reply;
     } control;
 
     std::uint32_t launch_session_id;
@@ -1136,6 +1152,7 @@ namespace stream {
       switch (event.type) {
         case ENET_EVENT_TYPE_RECEIVE:
           {
+            last_receive_time = std::chrono::steady_clock::now();
             net::packet_t packet {event.packet};
 
             std::string_view packet_bytes {
@@ -1687,7 +1704,47 @@ namespace stream {
     session->video.adaptive_bitrate_events->raise(static_cast<int>(decision->kbps));
   }
 
+  /**
+   * @brief Answer a capture timing clock probe (src/capture_timing.h).
+   * @param server The control server, for the probe's receive time and the send.
+   * @param session The session the probe arrived on.
+   * @param payload The probe payload: the client's send time.
+   */
+  static void reply_capture_clock(control_server_t *server, session_t *session, const std::string_view &payload) {
+    // Only for sessions that negotiated timing, only once the control stream is
+    // encrypted and connected, and rate limited like the reference host.
+    const auto now = std::chrono::steady_clock::now();
+    if (!session->config.captureTiming || session->config.controlProtocolType != 13 || !session->control.peer ||
+        !capture_timing::reply_allowed(session->control.last_capture_clock_reply, now)) {
+      return;
+    }
+    const auto received_us = capture_timing::host_us(server->last_receive_time);
+    const auto body = capture_timing::build_reply(payload, received_us, capture_timing::host_now_us());
+    if (!body) {
+      return;
+    }
+
+    std::array<std::uint8_t, sizeof(control_header_v2) + capture_timing::reply_bytes> plaintext {};
+    auto header = reinterpret_cast<control_header_v2 *>(plaintext.data());
+    header->type = capture_timing::clock_reply_type;
+    header->payloadLength = capture_timing::reply_bytes;
+    std::copy(body->begin(), body->end(), plaintext.begin() + sizeof(control_header_v2));
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+    auto wire = encode_control(session, std::string_view {reinterpret_cast<const char *>(plaintext.data()), plaintext.size()}, encrypted_payload);
+    if (wire.empty() || server->send_unsequenced(wire, session->control.peer)) {
+      BOOST_LOG(debug) << "Capture timing: couldn't send clock reply"sv;
+      return;
+    }
+    session->control.last_capture_clock_reply = now;
+  }
+
   void controlBroadcastThread(control_server_t *server) {
+    server->map(capture_timing::clock_request_type, [server](session_t *session, const std::string_view &payload) {
+      reply_capture_clock(server, session, payload);
+    });
+
     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
       if (session->video.adaptive_pacing_enabled) {
@@ -2411,11 +2468,13 @@ namespace stream {
       }
 
       video_short_frame_header_t frame_header = {};
+      // Capture timing appends the frame's capture time to the short header.
+      const std::size_t frame_header_bytes = capture_timing::frame_header_bytes(sizeof(frame_header), session->config.captureTiming);
       frame_header.headerType = 0x01;  // Short header type
       frame_header.frameType = packet->is_idr()                     ? 2 :
                                packet->after_ref_frame_invalidation ? 5 :
                                                                       1;
-      frame_header.lastPayloadLen = (payload.size() + sizeof(frame_header)) % (session->config.packetsize - sizeof(NV_VIDEO_PACKET));
+      frame_header.lastPayloadLen = (payload.size() + frame_header_bytes) % (session->config.packetsize - sizeof(NV_VIDEO_PACKET));
       if (frame_header.lastPayloadLen == 0) {
         frame_header.lastPayloadLen = session->config.packetsize - sizeof(NV_VIDEO_PACKET);
       }
@@ -2452,13 +2511,18 @@ namespace stream {
       auto payload_blocksize = blocksize - sizeof(video_packet_raw_t);
 
       // The frame header precedes the frame in the first packet
-      const std::size_t total_shards = (sizeof(frame_header) + payload.size() + payload_blocksize - 1) / payload_blocksize;
+      const std::size_t total_shards = (frame_header_bytes + payload.size() + payload_blocksize - 1) / payload_blocksize;
       const std::size_t critical_shards = pyrowave_session && packet->pyrowave_critical_bytes ?
-                                            std::min(total_shards, (sizeof(frame_header) + packet->pyrowave_critical_bytes + payload_blocksize - 1) / payload_blocksize) :
+                                            std::min(total_shards, (frame_header_bytes + packet->pyrowave_critical_bytes + payload_blocksize - 1) / payload_blocksize) :
                                             0;
       frame_header.pyrowave_critical_packets = std::uint16_t(std::min<std::size_t>(critical_shards, std::numeric_limits<std::uint16_t>::max()));
 
-      auto payload_new = concat_and_insert(sizeof(video_packet_raw_t), payload_blocksize, std::string_view {(char *) &frame_header, sizeof(frame_header)}, payload);
+      std::array<std::uint8_t, sizeof(video_short_frame_header_t) + capture_timing::frame_header_extension_bytes> frame_header_wire {};
+      std::memcpy(frame_header_wire.data(), &frame_header, sizeof(frame_header));
+      if (session->config.captureTiming) {
+        capture_timing::put_u64_le(frame_header_wire.data() + sizeof(frame_header), capture_timing::frame_capture_us(packet->frame_timestamp, packet->host_processing_timestamp));
+      }
+      auto payload_new = concat_and_insert(sizeof(video_packet_raw_t), payload_blocksize, std::string_view {(char *) frame_header_wire.data(), frame_header_bytes}, payload);
 
       payload = std::string_view {(char *) payload_new.data(), payload_new.size()};
 
@@ -2628,7 +2692,7 @@ namespace stream {
                                   (session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           ratecontrol_packets_in_1ms = pyrowave::policy::pacing_packets_per_ms(
             link_bps, stream_kbps, payload_blocksize, wire_bytes,
-            packet->data_size() + sizeof(frame_header), monitor.framerate, monitor.pyrowave_peer_pace_bps
+            packet->data_size() + frame_header_bytes, monitor.framerate, monitor.pyrowave_peer_pace_bps
           );
           const std::pair pacing_source {link_bps, link_interface_id};
           // Route probes can alternate between a link speed and the fallback on
@@ -2660,7 +2724,7 @@ namespace stream {
           const auto needed_bps = pacing::nominal_wire_demand_bps(
             stream_kbps,
             monitor.framerate,
-            sizeof(frame_header),
+            frame_header_bytes,
             payload_blocksize,
             wire_bytes,
             // The configured value: oversized frames zero fecPercentage for
@@ -2755,7 +2819,7 @@ namespace stream {
         // PyroWave record framing: flag the shards that start with a record, where a
         // client that lost a record header resumes parsing.
         const auto record_starts = critical_shards ?
-                                     pyrowave::policy::record_start_shards({packet->data(), packet->data_size()}, payload_blocksize) :
+                                     pyrowave::policy::record_start_shards({packet->data(), packet->data_size()}, payload_blocksize, frame_header_bytes) :
                                      std::vector<bool> {};
         std::size_t block_first_shard = 0;
 

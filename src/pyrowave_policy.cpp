@@ -16,6 +16,7 @@
 namespace pyrowave::policy {
   namespace {
     using namespace pyrowave::protocol;
+    static_assert(DEFAULT_FRAME_HEADER_BYTES == FRAME_HEADER_BYTES, "default frame header is the short frame header");
 
     std::uint32_t read_u32(const std::uint8_t *p) {
       return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
@@ -48,8 +49,8 @@ namespace pyrowave::policy {
     }
 
     /// Bytes left in the current shard at frame byte `position` (never 0).
-    std::size_t shard_remaining(std::size_t position, std::size_t shard_payload) {
-      return shard_payload - (position + FRAME_HEADER_BYTES) % shard_payload;
+    std::size_t shard_remaining(std::size_t position, std::size_t shard_payload, std::size_t frame_header_bytes) {
+      return shard_payload - (position + frame_header_bytes) % shard_payload;
     }
 
     /**
@@ -171,7 +172,8 @@ namespace pyrowave::policy {
     std::span<const std::uint8_t> bitstream,
     std::size_t shard_payload,
     std::vector<std::uint8_t> &out,
-    std::size_t frame_limit
+    std::size_t frame_limit,
+    std::size_t frame_header_bytes
   ) {
     // Split the frame into its sequence header and block records.
     if (bitstream.size() < 8 || (read_u32(bitstream.data()) >> 31) == 0 ||
@@ -206,10 +208,10 @@ namespace pyrowave::policy {
     const std::uint32_t sequence_word = read_u32(bitstream.data());
     const std::uint32_t coarse_blocks = coarse_block_count((sequence_word & 0x3fff) + 1, ((sequence_word >> 14) & 0x3fff) + 1);
 
-    // Frame byte p sits at offset p + FRAME_HEADER_BYTES of the shard stream,
-    // because the short frame header precedes the frame in the first shard.
+    // Frame byte p sits at offset p + frame_header_bytes of the shard stream,
+    // because the frame header precedes the frame in the first shard.
     const auto remaining = [&]() {
-      return shard_remaining(out.size() - frame_start, shard_payload);
+      return shard_remaining(out.size() - frame_start, shard_payload, frame_header_bytes);
     };
     const auto place = [&](const record_t &record) {
       out.insert(out.end(), bitstream.begin() + record.offset, bitstream.begin() + record.offset + record.size);
@@ -326,7 +328,7 @@ namespace pyrowave::policy {
     }
   }
 
-  record_frame_info_t inspect_record_frame(std::span<const std::uint8_t> frame, std::size_t shard_payload) {
+  record_frame_info_t inspect_record_frame(std::span<const std::uint8_t> frame, std::size_t shard_payload, std::size_t frame_header_bytes) {
     record_frame_info_t info;
     std::size_t position = 0;
     std::uint32_t last_block_index = 0;
@@ -349,7 +351,7 @@ namespace pyrowave::policy {
       if (!shard_payload) {
         return false;
       }
-      const std::size_t wire_start = start + FRAME_HEADER_BYTES;
+      const std::size_t wire_start = start + frame_header_bytes;
       const std::size_t first_shard = wire_start / shard_payload;
       const std::size_t last_shard = (wire_start + size - 1) / shard_payload;
       if (oversized(size, shard_payload)) {
@@ -457,17 +459,17 @@ namespace pyrowave::policy {
     return info;
   }
 
-  std::vector<bool> record_start_shards(std::span<const std::uint8_t> frame, std::size_t shard_payload) {
+  std::vector<bool> record_start_shards(std::span<const std::uint8_t> frame, std::size_t shard_payload, std::size_t frame_header_bytes) {
     if (!shard_payload || frame.empty()) {
       return {};
     }
-    std::vector<bool> starts((frame.size() + FRAME_HEADER_BYTES + shard_payload - 1) / shard_payload, false);
+    std::vector<bool> starts((frame.size() + frame_header_bytes + shard_payload - 1) / shard_payload, false);
     for (std::size_t position = 0; position < frame.size();) {
       if (frame.size() - position < 8) {
         return {};
       }
-      if ((position + FRAME_HEADER_BYTES) % shard_payload == 0 || position == 0) {
-        starts[(position + FRAME_HEADER_BYTES) / shard_payload] = true;
+      if ((position + frame_header_bytes) % shard_payload == 0 || position == 0) {
+        starts[(position + frame_header_bytes) / shard_payload] = true;
       }
       const std::uint32_t word0 = read_u32(frame.data() + position);
       std::size_t bytes;
@@ -701,17 +703,17 @@ namespace pyrowave::policy {
     return result;
   }
 
-  std::size_t max_frame_bytes(int packetsize, bool critical_fec) {
+  std::size_t max_frame_bytes(int packetsize, bool critical_fec, std::size_t frame_header_bytes) {
     if (packetsize <= SHARD_OVERHEAD_BYTES) {
       return 0;
     }
     const auto max_shards = critical_fec ? 3000u : 4000u;
     return std::min<std::size_t>(max_shards, protocol::MAX_FEC_BLOCKS * protocol::MAX_DATA_SHARDS_PER_BLOCK) *
-             std::size_t(packetsize - SHARD_OVERHEAD_BYTES) - FRAME_HEADER_BYTES;
+             std::size_t(packetsize - SHARD_OVERHEAD_BYTES) - frame_header_bytes;
   }
 
-  std::size_t max_bitstream_bytes(int packetsize, bool length_prefixed, bool critical_fec) {
-    auto capacity = max_frame_bytes(packetsize, critical_fec);
+  std::size_t max_bitstream_bytes(int packetsize, bool length_prefixed, bool critical_fec, std::size_t frame_header_bytes) {
+    auto capacity = max_frame_bytes(packetsize, critical_fec, frame_header_bytes);
     if (length_prefixed) {
       // At worst each block and the sequence header occupy their own packet.
       // Each packet needs a length word, plus the frame's packet-count word.

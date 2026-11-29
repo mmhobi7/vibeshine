@@ -6348,6 +6348,7 @@ namespace video {
     params.critical_fec_percentage = config::stream.pyrowave_critical_fec_percentage;
     params.min_parity_shards = config.pyrowave_min_parity_shards;
     params.critical_fec = params.critical_fec_percentage > 0;
+    params.frame_header_bytes = config.capture_timing ? pyrowave::policy::CAPTURE_TIMING_FRAME_HEADER_BYTES : pyrowave::policy::DEFAULT_FRAME_HEADER_BYTES;
 
     const int maximum_wire_kbps = config.client_requested_bitrate > 0 ? config.client_requested_bitrate : config.bitrate;
     const int audio_control_reserve_kbps = std::max(0, maximum_wire_kbps - config.bitrate);

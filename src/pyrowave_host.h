@@ -41,6 +41,7 @@ namespace pyrowave::host {
     int critical_fec_percentage = 0;
     std::size_t min_parity_shards = 2;
     bool critical_fec = false;  ///< Adds critical FEC; record framing also keeps a stable image budget for adaptive detail FEC.
+    std::size_t frame_header_bytes = policy::DEFAULT_FRAME_HEADER_BYTES;  ///< Frame header before the frame in its first packet (16 with capture timing).
   };
 
   inline std::optional<policy::wire_budget_t> wire_budget(const session_params_t &params) {
@@ -53,7 +54,7 @@ namespace pyrowave::host {
   /// Maximum native bitstream size allowed by the negotiated transport.
   inline std::size_t bitstream_capacity(const session_params_t &params) {
     return policy::max_bitstream_bytes(params.packetsize,
-      params.framing == policy::framing_e::length_prefixed, params.critical_fec);
+      params.framing == policy::framing_e::length_prefixed, params.critical_fec, params.frame_header_bytes);
   }
 
   class encoder_t {

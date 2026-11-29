@@ -94,6 +94,41 @@ TEST(PyroWavePolicy, ShardPayloadMatchesTheRtpLayer) {
   EXPECT_EQ(shard_payload_bytes(1390), 0u);  // not a whole number of words
 }
 
+TEST(PyroWavePolicy, CaptureTimingHeaderShiftsRecordAlignment) {
+  // Capture timing puts 16 header bytes before the frame in its first shard.
+  for (std::uint32_t seed = 1; seed <= 10; seed++) {
+    const auto words = random_block_words(2000, seed);
+    const auto bitstream = make_bitstream(words);
+
+    std::vector<std::uint8_t> frame;
+    const auto stats = write_record_frame(bitstream, SHARD, frame, 0, CAPTURE_TIMING_FRAME_HEADER_BYTES);
+    ASSERT_TRUE(stats) << "seed " << seed;
+
+    const auto timed = inspect_record_frame(frame, SHARD, CAPTURE_TIMING_FRAME_HEADER_BYTES);
+    ASSERT_TRUE(timed.valid) << timed.error;
+    EXPECT_EQ(timed.misaligned_records, 0u) << "seed " << seed;
+    EXPECT_EQ(records_by_index(timed.stripped), records_by_index(bitstream));
+
+    // Every shard boundary the 16-byte layout produced is a record start there.
+    const auto starts = record_start_shards(frame, SHARD, CAPTURE_TIMING_FRAME_HEADER_BYTES);
+    ASSERT_FALSE(starts.empty());
+    EXPECT_TRUE(starts[0]);
+    EXPECT_EQ(starts.size(), (frame.size() + CAPTURE_TIMING_FRAME_HEADER_BYTES + SHARD - 1) / SHARD);
+  }
+  // Without the parameter the layout would be wrong for this header: a frame
+  // aligned for 8 bytes misaligns records when 16 precede it.
+  std::size_t misaligned = 0;
+  for (std::uint32_t seed = 1; seed <= 10; seed++) {
+    std::vector<std::uint8_t> frame;
+    ASSERT_TRUE(write_record_frame(make_bitstream(random_block_words(2000, seed)), SHARD, frame));
+    misaligned += inspect_record_frame(frame, SHARD, CAPTURE_TIMING_FRAME_HEADER_BYTES).misaligned_records;
+  }
+  EXPECT_GT(misaligned, 0u);
+
+  // The capacity accounts for the longer header.
+  EXPECT_EQ(max_frame_bytes(PACKET_SIZE, false) - max_frame_bytes(PACKET_SIZE, false, CAPTURE_TIMING_FRAME_HEADER_BYTES), 8u);
+}
+
 TEST(PyroWavePolicy, RecordFrameRoundTripsAndAlignsToShards) {
   for (std::uint32_t seed = 1; seed <= 20; seed++) {
     const auto words = random_block_words(2000, seed);

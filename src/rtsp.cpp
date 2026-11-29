@@ -1831,6 +1831,9 @@ namespace rtsp_stream {
       ss << "a=x-nv-video[0].refPicInvalidation:1"sv << std::endl;
     }
 
+    // Capture timing v1 (src/capture_timing.h): frame capture timestamps and clock probes.
+    ss << "a=x-ss-video.captureTiming:1"sv << std::endl;
+
     if (video::active_hevc_mode != 1) {
       ss << "sprop-parameter-sets=AAAAAU"sv << std::endl;
     }
@@ -2007,6 +2010,7 @@ namespace rtsp_stream {
     args.try_emplace("x-nv-vqos[0].fec.minRequiredFecPackets"sv, "0"sv);
     args.try_emplace("x-nv-general.featureFlags"sv, "135"sv);
     args.try_emplace("x-ml-general.featureFlags"sv, "0"sv);
+    args.try_emplace("x-ml-video.captureTiming"sv, "0"sv);
     args.try_emplace("x-nv-vqos[0].qosTrafficType"sv, "5"sv);
     args.try_emplace("x-nv-aqos.qosTrafficType"sv, "4"sv);
     args.try_emplace("x-ml-video.configuredBitrateKbps"sv, "0"sv);
@@ -2052,6 +2056,13 @@ namespace rtsp_stream {
       config.audioQosType = (int) util::from_view(args.at("x-nv-aqos.qosTrafficType"sv));
       config.videoQosType = (int) util::from_view(args.at("x-nv-vqos[0].qosTrafficType"sv));
       config.encryptionFlagsEnabled = (uint32_t) util::from_view(args.at("x-ss-general.encryptionEnabled"sv));
+      // A client that asks for capture timing parses every short frame header as
+      // 16 bytes from now on, so the request is binding for the session.
+      config.captureTiming = util::from_view(args.at("x-ml-video.captureTiming"sv)) == 1;
+      config.monitor.capture_timing = config.captureTiming;
+      if (config.captureTiming) {
+        BOOST_LOG(info) << "Capture timing: negotiated v1"sv;
+      }
 
       // Legacy clients use nvFeatureFlags to indicate support for audio encryption
       if (util::from_view(args.at("x-nv-general.featureFlags"sv)) & 0x20) {
