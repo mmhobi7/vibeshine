@@ -2373,6 +2373,35 @@ These settings are host-wide and are not application runtime overrides.
     </tr>
 </table>
 
+### frame_cadence_bitrate
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Only frames the game renders are streamed, so a 120 FPS stream of a game running at 60 FPS carries
+            60 frames a second. Encoder rate control sizes each frame for the stream's FPS, which leaves such a
+            stream at about half its bitrate. When enabled, the encoder bitrate is scaled by stream FPS / game FPS
+            (measured continuously; faster frames are picked up within about 12 frames, slower ones after a second), so
+            each frame gets the bitrate divided by the game's FPS and the stream sends the bitrate you chose. The
+            assumed game FPS never goes below 30. Applies to encoders that change bitrate in place (NVIDIA NVENC,
+            AMD AMF); others keep the stream-rate budget.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            frame_cadence_bitrate = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### minimum_fps_target
 
 <table>

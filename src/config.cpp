@@ -974,6 +974,7 @@ namespace config {
 
     0,  // max_bitrate
     20,  // minimum_fps_target (0 = framerate)
+    true,  // frame_cadence_bitrate
     true,  // wgc_pacing_smoothing
     true,  // wgc_direct_encoder_input
     false  // fp16_sdr_gamma_encoded
@@ -1994,6 +1995,7 @@ namespace config {
     int_f(vars, "max_bitrate", video.max_bitrate);
     bool_f(vars, "fp16_sdr_gamma_encoded", video.fp16_sdr_gamma_encoded);
     double_between_f(vars, "minimum_fps_target", video.minimum_fps_target, {0.0, 1000.0});
+    bool_f(vars, "frame_cadence_bitrate", video.frame_cadence_bitrate);
 
     // Cross-platform frame limiter options. Provider-specific RTSS settings below remain Windows-only.
     bool_f(vars, "frame_limiter_enable", frame_limiter.enable);
@@ -2720,6 +2722,7 @@ namespace config {
         "dd_wa_dummy_plug_hdr10",
         "max_bitrate",
         "minimum_fps_target",
+        "frame_cadence_bitrate",
 
         // Codec / capture negotiation
         "fec_percentage",

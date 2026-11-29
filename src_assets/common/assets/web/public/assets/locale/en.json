@@ -815,6 +815,8 @@
     "max_bitrate": "Maximum Bitrate",
     "max_bitrate_desc": "The maximum bitrate (in Kbps) that Vibeshine will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.",
     "minimum_fps_target": "Minimum FPS Target",
+    "frame_cadence_bitrate": "Frame Rate Aware Bitrate",
+    "frame_cadence_bitrate_desc": "Only frames the game renders are streamed, so a 120 FPS stream of a game running at 60 FPS carries 60 frames a second. Encoders size each frame for the stream's FPS, which leaves such a stream at about half its bitrate. With this on, the encoder bitrate follows the game's real frame rate so every frame gets the full share (bitrate divided by the game's FPS, down to 30 FPS) and the stream sends the bitrate you chose. NVIDIA and AMD encoders only.",
     "minimum_fps_target_desc": "The lowest effective FPS a stream can reach. A value of 0 is treated as roughly half of the stream's FPS. A setting of 20 is recommended if you stream 24 or 30fps content.",
     "rtx_hdr_title": "RTX HDR (AI SDR → HDR)",
     "rtx_hdr_intro": "Default tuning values for app-enabled RTX HDR conversion. During an RTX HDR stream, desktop and non-matching frames use SDR Brightness with neutral contrast and saturation.",

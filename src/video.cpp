@@ -50,6 +50,7 @@ extern "C" {
 #include "pyrowave_host.h"
 #include "sync.h"
 #include "video.h"
+#include "video_frame_cadence.h"
 #include "video_framerate_policy.h"
 #include "video_encoder_probe_policy.h"
 #include "video_policy.h"
@@ -1605,19 +1606,23 @@ namespace video {
    *
    * The bitrate goes into `config` first, so a rebuilt encoder (or one recreated
    * by a later reinit) keeps the adapted rate instead of jumping back.
+   * @param encoder_kbps What to configure on the encoder for that target, when it
+   *        differs (frame cadence compensation); defaults to the target.
    * @return `true` when the encoder cannot change in place and the caller must rebuild it.
    */
   static bool apply_adaptive_bitrate(
     encode_session_t &session,
     config_t &config,
     int bitrate_kbps,
-    const safe::mail_raw_t::event_t<adaptive_bitrate_applied_t> &applied
+    const safe::mail_raw_t::event_t<adaptive_bitrate_applied_t> &applied,
+    std::optional<int> encoder_kbps = std::nullopt
   ) {
     config.bitrate = bitrate_kbps;
-    const bool live = session.set_bitrate_seamless(bitrate_kbps);
+    const int configured_kbps = encoder_kbps.value_or(bitrate_kbps);
+    const bool live = session.set_bitrate_seamless(configured_kbps);
     applied->raise(adaptive_bitrate_applied_t {bitrate_kbps, live});
     if (live) {
-      BOOST_LOG(debug) << "Adaptive bitrate: encoder now at "sv << bitrate_kbps << " kbps (live)"sv;
+      BOOST_LOG(debug) << "Adaptive bitrate: encoder now at "sv << configured_kbps << " kbps for a "sv << bitrate_kbps << " kbps target (live)"sv;
     } else {
       BOOST_LOG(info) << "Adaptive bitrate: rebuilding encoder at "sv << bitrate_kbps << " kbps"sv;
     }
@@ -5366,6 +5371,17 @@ namespace video {
     // A keyframe request that arrived with an input the conversion then reported as a repeat.
     bool retry_idr = false;
 
+    // Rate control sizes frames for the stream rate, but only frames the game presents are
+    // encoded. Scale the encoder bitrate by stream fps / real fps so a game rendering below
+    // the stream rate still sends its target (video_frame_cadence.h). Encoders that cannot
+    // change bitrate in place keep the plain target.
+    video::cadence::frame_budget_t cadence {config.framerateX100 > 0 ? config.framerateX100 / 100.0 : double(config.framerate)};
+    bool cadence_enabled = config::video.frame_cadence_bitrate;
+    int encoder_kbps = config.bitrate;
+    auto cadence_kbps = [&](int target_kbps) {
+      return cadence_enabled ? cadence.encoder_kbps(target_kbps) : target_kbps;
+    };
+
     while (true) {
       raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
       if (auto now = std::chrono::steady_clock::now(); now - loop_stats.last_log >= 10s) {
@@ -5399,7 +5415,10 @@ namespace video {
       // Host adaptive bitrate (stream.cpp) first, so a client /bitrate change pending in the same
       // iteration wins. The event keeps only the latest target. A rebuild applies config.bitrate.
       if (auto target = adaptive_bitrate_events->pop(0ms)) {
-        const bool rebuild = apply_adaptive_bitrate(*session, config, *target, adaptive_bitrate_applied_events);
+        const bool rebuild = apply_adaptive_bitrate(*session, config, *target, adaptive_bitrate_applied_events, cadence_kbps(*target));
+        if (!rebuild) {
+          encoder_kbps = cadence_kbps(*target);
+        }
         if (rebuild && frame_nr > 1) {
           break;
         }
@@ -5418,7 +5437,8 @@ namespace video {
       if (latest_bitrate) {
         config.bitrate = *latest_bitrate;
         config.client_requested_bitrate = *latest_bitrate;
-        if (session->set_bitrate(*latest_bitrate)) {
+        if (session->set_bitrate(cadence_kbps(*latest_bitrate))) {
+          encoder_kbps = cadence_kbps(*latest_bitrate);
           BOOST_LOG(info) << "Applied runtime bitrate "sv << *latest_bitrate << " kbps (live)"sv;
         } else if (frame_nr > 1) {
           BOOST_LOG(info) << "Rebuilding encoder to apply runtime bitrate "sv << *latest_bitrate << " kbps"sv;
@@ -5447,6 +5467,7 @@ namespace video {
 
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
       std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
+      bool fresh_game_frame = false;
       bool placeholder_input = bootstrap_state.current_input_placeholder;
 
       // Also service ready output on zero-wait bootstrap and requested-IDR
@@ -5573,6 +5594,7 @@ namespace video {
             bootstrap_state.real_frame_seen = true;
             frame_timestamp = converted.frame_timestamp;
             host_processing_timestamp = converted.host_processing_timestamp;
+            fresh_game_frame = true;
           } else {
             frame_timestamp.reset();
             host_processing_timestamp.reset();
@@ -5588,6 +5610,22 @@ namespace video {
       if (placeholder_input && !bootstrap_state.should_encode_placeholder()) {
         ++loop_stats.gate_skipped;
         continue;
+      }
+
+      // A fresh game frame (not a placeholder or a minimum-FPS repeat) moves the cadence.
+      if (cadence_enabled && fresh_game_frame &&
+          cadence.observe(frame_timestamp.value_or(std::chrono::steady_clock::now()))) {
+        const int wanted_kbps = cadence.encoder_kbps(config.bitrate);
+        if (wanted_kbps != encoder_kbps) {
+          if (session->set_bitrate_seamless(wanted_kbps)) {
+            encoder_kbps = wanted_kbps;
+            BOOST_LOG(info) << "Frame cadence: game at ~"sv << cadence.assumed_fps() << " fps of "sv << cadence.stream_fps()
+                            << "; encoder at "sv << wanted_kbps << " kbps for a "sv << config.bitrate << " kbps target"sv;
+          } else {
+            cadence_enabled = false;
+            BOOST_LOG(info) << "Frame cadence: encoder cannot change bitrate in place; per-frame budget stays at the stream rate"sv;
+          }
+        }
       }
 
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp, host_processing_timestamp)) {
