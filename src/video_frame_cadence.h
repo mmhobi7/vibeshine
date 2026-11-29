@@ -17,8 +17,13 @@
  *   over-spends (frames sized for the slower cadence arrive faster). The new rate
  *   comes from the last 8 intervals, but only once the one-second average has
  *   moved too, so short bursts between stalls don't swing the budget.
- * - Slower frames are only believed after a full second, and changes inside
- *   the hysteresis band are ignored, so reconfiguring stays rare. The same
+ * - Slower frames are only believed once the one-second average has stayed
+ *   low for `slow_confirm`. A single hitch drags that average down for at most
+ *   one second (until it leaves the window) while the game is already back at
+ *   full speed; believing it would multiply the encoder bitrate just as fast
+ *   frames resume. A slower game, or one that stalls regularly, keeps the
+ *   average down and is believed. Changes inside the hysteresis band are
+ *   ignored, so reconfiguring stays rare. The same
  *   one-second average also settles a stepwise climb that stopped short.
  * - The assumed rate never drops below `min_fps`: sparse content (a paused game,
  *   a static desktop) must not turn single frames into a second's worth of bits.
@@ -30,6 +35,7 @@
 #include <cmath>
 #include <cstddef>
 #include <deque>
+#include <optional>
 
 namespace video::cadence {
   using clock = std::chrono::steady_clock;
@@ -43,6 +49,9 @@ namespace video::cadence {
     inline constexpr std::size_t fast_intervals = 8;
     /// Window used to detect a slower cadence, and the minimum time between slow-downs.
     inline constexpr auto slow_window = std::chrono::seconds {1};
+    /// How long the one-second average must stay low before a slower rate is believed.
+    /// Longer than the window, so one hitch leaves it before it can count.
+    inline constexpr auto slow_confirm = std::chrono::milliseconds {1200};
     /// A gap this long means the game stopped presenting; the window restarts.
     inline constexpr auto gap_reset = std::chrono::milliseconds {250};
     /// Lowest assumed frame rate for streams faster than this.
@@ -67,6 +76,7 @@ namespace video::cadence {
     bool observe(clock::time_point t) {
       if (!frames_.empty() && (t < frames_.back() || t - frames_.back() >= policy::gap_reset)) {
         frames_.clear();
+        slow_since_.reset();
       }
       if (frames_.empty()) {
         window_start_ = t;
@@ -98,7 +108,14 @@ namespace video::cadence {
           return set_assumed(fps, t);
         }
         if (fps * policy::hysteresis < assumed_fps_ && assumed_fps_ > min_fps_) {
-          return set_assumed(fps, t);
+          if (!slow_since_) {
+            slow_since_ = t;
+          }
+          if (t - *slow_since_ >= policy::slow_confirm) {
+            return set_assumed(fps, t);
+          }
+        } else {
+          slow_since_.reset();
         }
       }
       return false;
@@ -131,6 +148,7 @@ namespace video::cadence {
     bool set_assumed(double fps, clock::time_point t) {
       const double next = std::clamp(std::round(fps), min_fps_, stream_fps_);
       changed_at_ = t;
+      slow_since_.reset();
       if (next == assumed_fps_) {
         return false;
       }
@@ -144,5 +162,6 @@ namespace video::cadence {
     std::deque<clock::time_point> frames_;
     clock::time_point window_start_ {};
     clock::time_point changed_at_ {};
+    std::optional<clock::time_point> slow_since_;
   };
 }  // namespace video::cadence

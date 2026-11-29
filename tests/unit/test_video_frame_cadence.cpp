@@ -47,11 +47,20 @@ TEST(VideoFrameCadence, HalfRateGameDoublesTheEncoderBitrate) {
   EXPECT_EQ(f.budget.encoder_kbps(50000), 100000);
 }
 
-TEST(VideoFrameCadence, SlowerFramesNeedAFullSecond) {
+TEST(VideoFrameCadence, SlowerFramesNeedASustainedLowAverage) {
   feed_t f {120};
   f.run(60, 55);  // under a second of history
   EXPECT_EQ(f.budget.assumed_fps(), 120);
-  f.run(60, 10);
+  f.run(60, 60);  // two seconds: a full window plus the confirmation time
+  EXPECT_EQ(f.budget.assumed_fps(), 120);
+  f.run(60, 20);
+  EXPECT_EQ(f.budget.assumed_fps(), 60);
+}
+
+TEST(VideoFrameCadence, ASlowdownFromFullRateIsBelievedWithinTwoSeconds) {
+  feed_t f {120};
+  f.run(120, 600);
+  f.run(60, 120);
   EXPECT_EQ(f.budget.assumed_fps(), 60);
 }
 
@@ -129,4 +138,27 @@ TEST(VideoFrameCadence, BurstsBetweenStallsDoNotSwingTheBudget) {
   EXPECT_LE(f.changes - settled, 1);
   EXPECT_LT(std::abs(f.budget.assumed_fps() - fps), 12);
   EXPECT_LT(f.budget.assumed_fps(), 105);
+}
+
+TEST(VideoFrameCadence, AHitchInsideAFastSecondIsNotASlowerGame) {
+  // A 120 fps game with a 200 ms hitch: the one-second average falls to ~96 fps,
+  // but the game is back at full speed and must keep the stream budget.
+  feed_t f {120};
+  f.run(120, 240);
+  f.t += 200ms;
+  f.run(120, 240);
+  EXPECT_EQ(f.budget.assumed_fps(), 120);
+  EXPECT_EQ(f.changes, 0);
+}
+
+TEST(VideoFrameCadence, RepeatedHitchesAtAHalfRateGameStillSettleOnHalfRate) {
+  // A genuinely slower game with periodic hitches is still believed.
+  feed_t f {120};
+  for (int i = 0; i < 6; ++i) {
+    f.run(60, 50);
+    f.t += 120ms;
+  }
+  f.run(60, 120);
+  EXPECT_LE(f.budget.assumed_fps(), 60);
+  EXPECT_GE(f.budget.assumed_fps(), 45);
 }
