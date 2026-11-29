@@ -13,8 +13,10 @@
  * bitrate handed to the encoder by stream fps / real fps, so each frame gets
  * target / real fps and the wire rate lands on the target again.
  *
- * - Faster frames are picked up within about 12 frames (8-frame average), because a too-low assumed rate
- *   over-spends (frames sized for the slower cadence arrive faster).
+ * - Faster frames are picked up within about 100 ms, because a too-low assumed rate
+ *   over-spends (frames sized for the slower cadence arrive faster). The new rate
+ *   comes from the last 8 intervals, but only once the one-second average has
+ *   moved too, so short bursts between stalls don't swing the budget.
  * - Slower frames are only believed after a full second, and changes inside
  *   the hysteresis band are ignored, so reconfiguring stays rare. The same
  *   one-second average also settles a stepwise climb that stopped short.
@@ -74,11 +76,15 @@ namespace video::cadence {
         frames_.pop_front();
       }
 
-      // Faster: the last few intervals alone are enough.
+      // Faster: the last few intervals set the new rate, once the one-second
+      // average confirms the game really sped up. Games that deliver frames in
+      // bursts between stalls show short runs well above their true average;
+      // following each burst would swing the budget up and back every second.
       if (frames_.size() > policy::fast_intervals) {
         const auto span = t - frames_[frames_.size() - 1 - policy::fast_intervals];
         const double fps = fps_over(policy::fast_intervals, span);
-        if (fps > assumed_fps_ * policy::hysteresis) {
+        const double average = fps_over(frames_.size() - 1, t - frames_.front());
+        if (fps > assumed_fps_ * policy::hysteresis && average > assumed_fps_ * policy::settle_up) {
           return set_assumed(fps, t);
         }
       }

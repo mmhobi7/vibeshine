@@ -256,8 +256,10 @@ namespace stream::pacing {
       } else {
         const double seconds = std::chrono::duration<double>(elapsed).count();
         const double period_seconds = std::chrono::duration<double>(period).count();
+        // A VRR stream carries only the frames the game presents, often well
+        // below the negotiated rate, so judge activity against at most 30 fps.
         const bool busy = recent &&
-                          double(frames) >= seconds / std::max(period_seconds, 0.001) * 0.6 &&
+                          double(frames) >= seconds / std::max(period_seconds, busy_frame_period_seconds) * 0.6 &&
                           double(saturating_sub(traffic.bytes, before.bytes)) * 8. >=
                             double(encoder_kbps) * 1000. * seconds * 0.6;
         if (loss || !ping || !busy || rtt == duration::zero() || queued) {
@@ -368,9 +370,15 @@ namespace stream::pacing {
       return b != 0 && a > std::numeric_limits<std::uint64_t>::max() / b ? std::numeric_limits<std::uint64_t>::max() : a * b;
     }
 
-    /// 1.25x the stream's wire demand, at least 1 Mbps, never above the ceiling.
+    /// Frames per second that count as an active stream for probing.
+    static constexpr double busy_frame_period_seconds = 1.0 / 30.0;
+
+    /// Twice the stream's wire demand, at least 1 Mbps, never above the ceiling.
+    /// An average frame then leaves within half its own frame interval at any
+    /// game frame rate; at 1.25x it took 80% of it, adding about 12 ms to every
+    /// frame of a 50-60 fps game.
     static std::uint64_t wire_floor(std::uint64_t needed, std::uint64_t ceiling) {
-      return std::min(std::max<std::uint64_t>(saturating_add(needed, needed / 4), 1'000'000), ceiling);
+      return std::min(std::max<std::uint64_t>(saturating_mul(needed, 2), 1'000'000), ceiling);
     }
 
     static duration since(time_point now, time_point then) {

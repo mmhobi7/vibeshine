@@ -74,7 +74,7 @@ namespace {
   using change_t = std::optional<std::pair<std::uint64_t, std::uint64_t>>;
 
   constexpr std::uint64_t fast = 800'000'000;
-  constexpr std::uint64_t demand = 50'000'000;
+  constexpr std::uint64_t demand = 35'000'000;  // Floor (2x) 70 Mbps stays below the 80 Mbps encoder seed.
   constexpr std::uint64_t seed = 80'000'000;
   constexpr std::uint64_t u64_max = std::numeric_limits<std::uint64_t>::max();
   constexpr std::uint32_t u32_max = std::numeric_limits<std::uint32_t>::max();
@@ -201,7 +201,7 @@ TEST(VideoAdaptivePacing, FreshStreamsSeedFromEncoderAndWireDemandBeforeTheFirst
 
   for (const auto &row : {
          row_t {fast, demand, 40'000, seed},
-         row_t {fast, 90'000'000, 40'000, 112'500'000},
+         row_t {fast, 90'000'000, 40'000, 180'000'000},
          row_t {fast, 10'000'000, 80'000, 160'000'000},
          row_t {30'000'000, demand, 40'000, 30'000'000},
          row_t {fast, 0, 0, 1'000'000},
@@ -330,7 +330,7 @@ TEST(VideoAdaptivePacing, TheFirstStartupProbeRollsBackOnOneNewLossAndIgnoresOld
 }
 
 TEST(VideoAdaptivePacing, AFecBudgetChangeCannotEraseLossAlreadyReceivedDuringAStartupProbe) {
-  for (const auto &[needed, expected] : {std::pair {std::uint64_t {60'000'000}, seed}, std::pair {std::uint64_t {72'000'000}, std::uint64_t {90'000'000}}}) {
+  for (const auto &[needed, expected] : {std::pair {std::uint64_t {37'500'000}, seed}, std::pair {std::uint64_t {45'000'000}, std::uint64_t {90'000'000}}}) {
     auto stream = stream_t::fresh(true);
     ASSERT_EQ(stream.healthy(), change(seed, 90'000'000));
     const auto frame = stream.last + 1;
@@ -353,8 +353,8 @@ TEST(VideoAdaptivePacing, AFecBudgetChangeCannotEraseLossAlreadyReceivedDuringAS
 
 TEST(VideoAdaptivePacing, StartupRefreshesLiveFecFloorAndHonorsALowerRouteCeiling) {
   auto stream = stream_t::fresh(true);
-  EXPECT_EQ(stream.pacing.rate(fast, 100'000'000, 40'000), 125'000'000u);
-  EXPECT_EQ(stream.pacing.rate(90'000'000, 100'000'000, 40'000), 90'000'000u);
+  EXPECT_EQ(stream.pacing.rate(fast, 62'500'000, 40'000), 125'000'000u);
+  EXPECT_EQ(stream.pacing.rate(90'000'000, 62'500'000, 40'000), 90'000'000u);
   EXPECT_EQ(stream.pacing.rate(fast, demand, 40'000), 90'000'000u);
   // A quieter FEC budget or a faster local route is not proof that the
   // remote path can accept an immediate return to the full ceiling.
@@ -519,15 +519,15 @@ TEST(VideoAdaptivePacing, ReductionsFollowLiveWireDemandAndNeverOverrideALowerCe
   for (int i = 0; i < 10; ++i) {
     stream.failures();
   }
-  EXPECT_EQ(stream.pacing.rate(fast, demand, 40'000), 62'500'000u);
+  EXPECT_EQ(stream.pacing.rate(fast, demand, 40'000), 70'000'000u);
   // Increased FEC or changed FPS/packet size can increase wire demand while
   // encoder bitrate stays fixed. The next frame must immediately fit it.
-  EXPECT_EQ(stream.pacing.rate(fast, 80'000'000, 40'000), 100'000'000u);
-  EXPECT_EQ(stream.pacing.rate(fast, 40'000'000, 40'000), 100'000'000u);
+  EXPECT_EQ(stream.pacing.rate(fast, 80'000'000, 40'000), 160'000'000u);
+  EXPECT_EQ(stream.pacing.rate(fast, 40'000'000, 40'000), 160'000'000u);
   // A changed wire budget fences the old report epoch before accepting
   // fresh losses at the replacement rate.
   EXPECT_EQ(stream.failures(), std::nullopt);
-  EXPECT_EQ(stream.failures(), change(100'000'000, 50'000'000));
+  EXPECT_EQ(stream.failures(), change(160'000'000, 80'000'000));
   EXPECT_EQ(stream.pacing.rate(80'000'000, 120'000'000, 40'000), 80'000'000u);
   EXPECT_EQ(stream.failures(), std::nullopt);
   EXPECT_EQ(stream.pacing.rate(80'000'000, u64_max, 40'000), 80'000'000u);
@@ -843,13 +843,15 @@ TEST(VideoAdaptivePacing, TheTenMegabitStartupPaceKeepsUpWithoutPings) {
 
   stream_t live {adaptive_pacing_t {true}, adaptive_pacing_t::clock::now(), {}, 0, stream.period(), 10'000};
   const auto rate_bps = live.pacing.rate(stream.ceiling_bps(), stream.needed_bps(), 10'000);
-  ASSERT_EQ(rate_bps, 20'000'000u);
-  // Whole packets per millisecond round 20 Mbps down to 11.792 Mbps, which
-  // cannot carry 20 packets every 16.7 ms.
-  EXPECT_EQ(packets_per_ms_at_rate(rate_bps, stream.wire_bytes()), 1u);
+  // The wire floor (twice the demand) is above twice the encoder bitrate.
+  ASSERT_EQ(rate_bps, 2 * stream.needed_bps());
+  // Whole packets per millisecond would round a 20 Mbps pace down to one
+  // packet (11.792 Mbps), which cannot carry 20 packets every 16.7 ms.
+  EXPECT_EQ(packets_per_ms_at_rate(20'000'000, stream.wire_bytes()), 1u);
   EXPECT_GT(packet_pace_t::fixed(1).offset(stream.frame_packets()), stream.period());
 
-  EXPECT_EQ(packet_pace_t::at_rate(rate_bps, stream.wire_bytes()).offset(stream.frame_packets()), duration {11'792'000});
+  // The exact-rate pace sends a whole frame within half its frame interval.
+  EXPECT_LE(packet_pace_t::at_rate(rate_bps, stream.wire_bytes()).offset(stream.frame_packets()), stream.period() / 2);
   expect_pace_keeps_up(stream, rate_bps, "startup");
 
   // Busy video with a measured RTT but no pings never probes; the starting
@@ -889,5 +891,28 @@ TEST(VideoAdaptivePacing, AppliedPaceKeepsUpAtTheWireFloorThroughTheRecoveryHold
       EXPECT_EQ(live.pacing.rate(stream.ceiling_bps(), stream.needed_bps(), kbps), floor_bps);
       expect_pace_keeps_up(stream, floor_bps, "recovery hold");
     }
+  }
+}
+
+TEST(VideoAdaptivePacing, AVrrGameBelowTheStreamRateStillProbes) {
+  // A 120 fps VRR stream of a game presenting 50 frames a second: only the
+  // presented frames are sent. Judging activity against 120 fps (72 frames a
+  // second needed) kept such a stream from ever probing back up after a cut.
+  auto stream = stream_t::fresh(true);
+  stream.period = std::chrono::duration_cast<duration>(std::chrono::duration<double>(1. / 120.));
+  bool probed = false;
+  for (int i = 0; i < 40 && !probed; ++i) {
+    const auto result = stream.step(ping, 25, std::uint64_t {stream.kbps} * 125 / 2, 2ms);
+    probed = result.has_value() && result->second > result->first;
+  }
+  EXPECT_TRUE(probed);
+}
+
+TEST(VideoAdaptivePacing, AnIdleStreamStillDoesNotProbe) {
+  // Below 18 frames a second the stream is not busy enough to validate a probe.
+  auto stream = stream_t::fresh(true);
+  stream.period = std::chrono::duration_cast<duration>(std::chrono::duration<double>(1. / 120.));
+  for (int i = 0; i < 40; ++i) {
+    ASSERT_EQ(stream.step(ping, 5, std::uint64_t {stream.kbps} * 125 / 2, 2ms), std::nullopt);
   }
 }

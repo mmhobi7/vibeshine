@@ -2988,13 +2988,13 @@ These settings are host-wide and are not application runtime overrides.
         <td>Description</td>
         <td colspan="2">
             Experimental opt-in for ordinary H.264, HEVC and AV1 streams. Vibeshine spaces video packets using a rate that
-            starts at twice the encoder bitrate or 1.25 times the stream's packetized wire demand (including FEC), whichever
+            starts at twice the encoder bitrate or twice the stream's packetized wire demand (including FEC), whichever
             is higher, within the usual 800 Mbps ceiling. It then probes upward by up to 12.5% at most every half second,
             but only while video is busy, recent standard client pings arrive and the control stream's round trip time is
             stable and nonzero. Loss reported by the client during a probe restores the previous rate and extends the
             recovery hold (8 seconds, up to a minute). Outside probes, the rate is halved only after two distinct failed
             frames, or several recovered frames missing at least 2% of the packets sent, in a half-second sample.
-            The rate never drops below 1.25 times the current wire demand. Encoder bitrate and frame rate never change.
+            The rate never drops below twice the current wire demand, so an average frame leaves within half of its frame interval. Probing counts a stream as busy at 18 or more frames per second, so variable refresh rate games below the stream rate still probe. Encoder bitrate and frame rate never change.
             <br><br>
             Loss reports (<code>SS_FRAME_FEC_STATUS</code>) come from Moonlight clients that send them to Sunshine-family
             hosts. Clients that do not send them cannot trigger a cut or reject a probe, so

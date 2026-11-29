@@ -59,10 +59,8 @@ TEST(VideoFrameCadence, FasterFramesArePickedUpWithinAFewFrames) {
   feed_t f {120};
   f.run(60, 300);
   ASSERT_EQ(f.budget.assumed_fps(), 60);
-  // The 8-interval window still holds slow frames, so the budget climbs in steps.
-  f.run(120, 4);
-  EXPECT_GT(f.budget.assumed_fps(), 69);
-  f.run(120, 4);
+  // The one-second average must move first: about 10 frames (83 ms) here.
+  f.run(120, 12);
   EXPECT_GT(f.budget.assumed_fps(), 100);
   // Whatever the climb left over settles on the one-second average.
   f.run(120, 130);
@@ -115,4 +113,20 @@ TEST(VideoFrameCadence, FrameGenerationJitterAveragesOut) {
     budget.observe(t);
   }
   EXPECT_NEAR(budget.assumed_fps(), 62.5, 1.0);
+}
+
+TEST(VideoFrameCadence, BurstsBetweenStallsDoNotSwingTheBudget) {
+  // A game averaging about 92 fps: runs at 116 fps with a stall every 20 frames.
+  feed_t f {120};
+  const auto stall = [&] {
+    f.run(116, 20);
+    f.t += std::chrono::milliseconds {45};
+  };
+  for (int i = 0; i < 20; ++i) stall();
+  const int settled = f.changes;
+  const double fps = f.budget.assumed_fps();
+  for (int i = 0; i < 150; ++i) stall();
+  EXPECT_LE(f.changes - settled, 1);
+  EXPECT_LT(std::abs(f.budget.assumed_fps() - fps), 12);
+  EXPECT_LT(f.budget.assumed_fps(), 105);
 }
