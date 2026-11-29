@@ -1750,6 +1750,8 @@ namespace config {
     generic_f(vars, "nvenc_split_encode", video.nv.split_encode_mode, nv::split_encode_mode_from_view);
     generic_f(vars, "nvenc_twopass", video.nv.two_pass, nv::twopass_from_view);
     bool_f(vars, "nvenc_h264_cavlc", video.nv.h264_cavlc);
+    bool_f(vars, "nvenc_ltr_recovery", video.nv.ltr_recovery);
+    int_between_f(vars, "nvenc_ref_frames", video.nv.ref_frames, {0, 16});
     bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
     bool_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi);
     bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);
@@ -2760,6 +2762,8 @@ namespace config {
         "nvenc_latency_over_power",
         "nvenc_opengl_vulkan_on_dxgi",
         "nvenc_h264_cavlc",
+        "nvenc_ltr_recovery",
+        "nvenc_ref_frames",
         "qsv_preset",
         "qsv_coder",
         "qsv_slow_hevc",

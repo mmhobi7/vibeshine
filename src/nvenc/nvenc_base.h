@@ -18,6 +18,10 @@
 #include "nvenc_encoded_frame.h"
 #include "src/logging.h"
 #include "src/video.h"
+#include "src/video_ltr_recovery.h"
+
+#include <cstddef>
+#include <optional>
 
 /**
  * @brief Standalone NVENC encoder
@@ -79,6 +83,12 @@ namespace nvenc {
      *         After error next frame must be encoded with `force_idr = true`.
      */
     bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame);
+
+    /**
+     * @brief The client received a long-term reference frame completely (SS_LTR_FRAME_ACK).
+     * @param frame_index The acknowledged frame.
+     */
+    void acknowledge_ltr_frame(uint64_t frame_index);
 
     /**
      * @brief Reconfigure the live encoder with a new average/max bitrate (no rebuild).
@@ -178,6 +188,7 @@ namespace nvenc {
       int video_format = -1;
       uint32_t ref_frames_in_dpb = 0;
       bool rfi = false;
+      uint32_t ltr_slots = 0;  ///< Long-term reference slots used for loss recovery, 0 when off.
     } encoder_params;
 
     std::string last_nvenc_error_string;
@@ -201,6 +212,10 @@ namespace nvenc {
       uint64_t last_encoded_frame_index = 0;
       bool rfi_needs_confirmation = false;
       std::pair<uint64_t, uint64_t> last_rfi_range;
+      video::ltr::recovery_t ltr;
+      std::optional<std::size_t> ltr_use_slot;  ///< Recover the next frame from this long-term slot.
+      uint32_t ltr_recoveries = 0;
+      uint32_t ltr_idrs = 0;
       logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "NvEnc: encoded frame sizes in kB", ""};
       logging::min_max_avg_periodic_logger<double> encode_latency_logger = {debug, "NvEnc: native encode call latency", "ms"};
     } encoder_state;

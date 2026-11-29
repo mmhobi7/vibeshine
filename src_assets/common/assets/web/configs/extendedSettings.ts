@@ -19,6 +19,8 @@ export const extendedDefaults: Record<string, unknown> = {
   nvenc_latency_over_power: 'enabled',
   nvenc_opengl_vulkan_on_dxgi: 'enabled',
   nvenc_h264_cavlc: 'disabled',
+  nvenc_ltr_recovery: 'disabled',
+  nvenc_ref_frames: 0,
   qsv_preset: 'medium',
   qsv_coder: 'auto',
   qsv_slow_hevc: 'disabled',

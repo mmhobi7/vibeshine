@@ -136,6 +136,11 @@ static const short packetTypes[] = {
   STEAM_SETTINGS_PACKET_TYPE,  // 0x5505: Steam Controller settings write (Vibeshine protocol extension)
 };
 
+/// Client to host: long-term reference frame acknowledgement (Sunshine protocol, moonlight-common-c SS_LTR_FRAME_ACK).
+static constexpr std::uint16_t ltr_frame_ack_packet_type = 0x0350;
+/// NV_VIDEO_PACKET extraFlags bit marking a long-term reference frame (moonlight-common-c NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME).
+static constexpr std::uint8_t video_extra_flag_ltr_frame = 0x01;
+
 namespace asio = boost::asio;
 namespace sys = boost::system;
 
@@ -689,6 +694,7 @@ namespace stream {
 
       safe::mail_raw_t::event_t<bool> idr_events;
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;
+      safe::mail_raw_t::queue_t<int64_t> ltr_ack_events;
       safe::mail_raw_t::event_t<int> bitrate_events;
       // The HTTP bitrate control path runs concurrently with the UDP sender.
       // Keep its per-frame pacing input atomic instead of racing on monitor config.
@@ -1887,6 +1893,21 @@ namespace stream {
       session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
     });
 
+    // Client to host SS_LTR_FRAME_ACK: Moonlight completed a frame whose packets
+    // carry the long-term reference flag. The encoder trusts that reference for
+    // loss recovery (nvenc_ltr_recovery).
+    server->map(ltr_frame_ack_packet_type, [](session_t *session, const std::string_view &payload) {
+      const auto frame = util::packet::read_u32_le(payload, 0);
+      if (!frame) {
+        BOOST_LOG(debug) << "Ignoring short SS_LTR_FRAME_ACK payload (" << payload.size() << " bytes)";
+        return;
+      }
+      BOOST_LOG(verbose) << "type [SS_LTR_FRAME_ACK] frame [" << *frame << ']';
+      if (session->video.ltr_ack_events) {
+        session->video.ltr_ack_events->raise(static_cast<int64_t>(*frame));
+      }
+    });
+
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
@@ -2851,6 +2872,9 @@ namespace stream {
             }
             if (block_first_shard + x < record_starts.size() && record_starts[block_first_shard + x]) {
               inspect->packet.extraFlags |= pyrowave::protocol::EXTRA_FLAG_RECORD_START;
+            }
+            if (packet->ltr_frame && !pyrowave_session) {
+              inspect->packet.extraFlags |= video_extra_flag_ltr_frame;
             }
             if (x == packets - 1) {
               inspect->packet.flags |= FLAG_EOF;
@@ -4419,6 +4443,7 @@ namespace stream {
 
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+      session->video.ltr_ack_events = mail->queue<int64_t>(mail::ltr_ack);
       session->video.bitrate_events = mail->event<int>(mail::dynamic_bitrate);
       session->video.adaptive_bitrate_events = mail->event<int>(mail::adaptive_bitrate);
       session->video.adaptive_bitrate_applied_events = mail->event<video::adaptive_bitrate_applied_t>(mail::adaptive_bitrate_applied);

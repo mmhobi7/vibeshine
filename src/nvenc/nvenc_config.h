@@ -82,6 +82,13 @@ namespace nvenc {
 
     // Add filler data to encoded frames to stay at target bitrate, mainly for testing
     bool insert_filler_data = false;
+
+    // Repair a loss the short-term references can't cover by predicting from a
+    // long-term reference the client has had time to receive, instead of an IDR (H.264/HEVC)
+    bool ltr_recovery = false;
+
+    // Reference frames in the decoded picture buffer for loss recovery, 0 = default (5)
+    int ref_frames = 0;
   };
 
 }  // namespace nvenc

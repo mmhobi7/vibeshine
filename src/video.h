@@ -307,6 +307,10 @@ namespace video {
     // Returns false when invalidation falls back to a requested IDR.
     virtual bool invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
 
+    /// The client received a long-term reference frame completely.
+    virtual void acknowledge_ltr_frame(int64_t frame_index) {
+    }
+
     /**
      * @brief Apply a new encoder bitrate to the live encoder without rebuilding it.
      * @param bitrate_kbps New bitrate in kbps.
@@ -390,6 +394,8 @@ namespace video {
     std::vector<replace_t> *replacements = nullptr;
     void *channel_data = nullptr;
     bool after_ref_frame_invalidation = false;
+    /// A long-term reference frame: its packets carry the LTR flag and the client acknowledges it.
+    bool ltr_frame = false;
     /// PyroWave record framing: frame bytes through the coarsest wavelet level, whose
     /// packets stream.cpp protects with parity and announces; 0 when unknown.
     std::size_t pyrowave_critical_bytes = 0;

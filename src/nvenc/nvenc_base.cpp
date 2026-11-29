@@ -510,7 +510,9 @@ namespace nvenc {
     };
 
     auto set_ref_frames = [&](uint32_t &ref_frames_option, NV_ENC_NUM_REF_FRAMES &L0_option, uint32_t ref_frames_default) {
-      if (client_config.numRefFrames > 0) {
+      if (config.ref_frames > 0) {
+        ref_frames_option = static_cast<uint32_t>(config.ref_frames);
+      } else if (client_config.numRefFrames > 0) {
         ref_frames_option = client_config.numRefFrames;
       } else {
         ref_frames_option = ref_frames_default;
@@ -522,6 +524,31 @@ namespace nvenc {
       encoder_params.ref_frames_in_dpb = ref_frames_option;
       // This limits ref frames any frame can use to 1, but allows larger buffer size for fallback if some frames are invalidated through rfi
       L0_option = NV_ENC_NUM_REF_FRAMES_1;
+    };
+
+    // Long-term references share the decoded picture buffer with the short-term
+    // ones, so at least one short-term reference must remain.
+    auto enable_ltr_recovery = [&](auto &format_config) {
+      if (!config.ltr_recovery || !encoder_params.rfi) {
+        return;
+      }
+      const auto slots = static_cast<uint32_t>(video::ltr::policy::slots);
+      const auto max_ltr = get_encoder_cap(NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
+      if (max_ltr < static_cast<int>(slots)) {
+        BOOST_LOG(warning) << "NvEnc: long-term reference recovery needs " << slots << " LTR frames, encoder supports " << max_ltr;
+        return;
+      }
+      if (encoder_params.ref_frames_in_dpb <= slots) {
+        BOOST_LOG(warning) << "NvEnc: long-term reference recovery needs more than " << slots << " reference frames, have "
+                           << encoder_params.ref_frames_in_dpb;
+        return;
+      }
+      format_config.enableLTR = 1;
+      format_config.ltrTrustMode = 0;
+      format_config.ltrNumFrames = slots;
+      encoder_params.ltr_slots = slots;
+      BOOST_LOG(info) << "NvEnc: long-term reference loss recovery on (" << slots << " long-term, "
+                      << encoder_params.ref_frames_in_dpb - slots << " short-term references)";
     };
 
     auto set_minqp_if_enabled = [&](int value) {
@@ -603,6 +630,7 @@ namespace nvenc {
           }
 #endif
           set_ref_frames(format_config.maxNumRefFrames, format_config.numRefL0, 5);
+          enable_ltr_recovery(format_config);
           set_minqp_if_enabled(config.min_qp_h264);
           fill_h264_hevc_vui(format_config.h264VUIParameters);
           if (client_config.enableIntraRefresh == 1) {
@@ -638,6 +666,7 @@ namespace nvenc {
           }
 #endif
           set_ref_frames(format_config.maxNumRefFramesInDPB, format_config.numRefL0, 5);
+          enable_ltr_recovery(format_config);
           set_minqp_if_enabled(config.min_qp_hevc);
           fill_h264_hevc_vui(format_config.hevcVUIParameters);
 #if NVENCAPI_MAJOR_VERSION >= 13
@@ -983,6 +1012,34 @@ namespace nvenc {
     pic_params.outputBitstream = output_bitstream;
     pic_params.completionEvent = async_event_handle;
 
+    const auto ltr_now = std::chrono::steady_clock::now();
+    std::optional<std::size_t> ltr_marked_slot;
+    if (encoder_params.ltr_slots && (encoder_params.video_format == 0 || encoder_params.video_format == 1)) {
+      const auto apply_ltr = [&](auto &codec) {
+        if (force_idr) {
+          encoder_state.ltr.reset();
+          encoder_state.ltr_use_slot.reset();
+          return;
+        }
+        if (encoder_state.ltr_use_slot) {
+          // Recovery frame: every short-term reference was invalidated, so this
+          // frame predicts from the trusted long-term reference only.
+          codec.ltrUseFrames = 1;
+          codec.ltrUseFrameBitmap = 1u << *encoder_state.ltr_use_slot;
+          encoder_state.ltr_use_slot.reset();
+        } else if (const auto slot = encoder_state.ltr.slot_to_mark(ltr_now)) {
+          codec.ltrMarkFrame = 1;
+          codec.ltrMarkFrameIdx = static_cast<uint32_t>(*slot);
+          ltr_marked_slot = slot;
+        }
+      };
+      if (encoder_params.video_format == 0) {
+        apply_ltr(pic_params.codecPicParams.h264PicParams);
+      } else {
+        apply_ltr(pic_params.codecPicParams.hevcPicParams);
+      }
+    }
+
 #if NVENCAPI_MAJOR_VERSION >= 13
     CONTENT_LIGHT_LEVEL content_light_level {};
     MASTERING_DISPLAY_INFO mastering_display {};
@@ -1065,6 +1122,16 @@ namespace nvenc {
 
     encoder_state.last_encoded_frame_index = frame_index;
 
+    if (encoder_params.ltr_slots) {
+      if (encoded_frame.idr) {
+        // An IDR drops every reference, long-term ones included.
+        encoder_state.ltr.reset();
+      } else if (ltr_marked_slot) {
+        encoder_state.ltr.marked(*ltr_marked_slot, frame_index, ltr_now);
+        encoded_frame.ltr_frame = true;
+      }
+    }
+
     if (encoded_frame.idr) {
       BOOST_LOG(debug) << "NvEnc: idr frame " << encoded_frame.frame_index;
     }
@@ -1106,7 +1173,41 @@ namespace nvenc {
 
     encoder_state.last_rfi_range = {first_frame, last_frame};
 
-    if (last_frame - first_frame + 1 >= encoder_params.ref_frames_in_dpb) {
+    const auto span = last_frame - first_frame + 1;
+    const uint64_t short_term = encoder_params.ref_frames_in_dpb - encoder_params.ltr_slots;
+    if (encoder_params.ltr_slots) {
+      encoder_state.ltr.invalidated(first_frame);
+    }
+
+    if (span >= short_term) {
+      if (encoder_params.ltr_slots) {
+        if (const auto choice = encoder_state.ltr.trusted_before(first_frame, std::chrono::steady_clock::now())) {
+          // Every short-term reference was predicted from the lost frame. Invalidate
+          // the whole buffer window: the newest `short_term` frames must succeed,
+          // older ones may already have been evicted by the long-term references.
+          const uint64_t window = encoder_params.ref_frames_in_dpb;
+          const auto oldest = last_frame + 1 > window ? last_frame + 1 - window : 0;
+          bool invalidated = true;
+          for (auto i = std::max(first_frame, oldest); i <= last_frame && invalidated; i++) {
+            if (nvenc_failed(nvenc->nvEncInvalidateRefFrames(encoder, i)) && last_frame - i < short_term) {
+              BOOST_LOG(warning) << "NvEnc: NvEncInvalidateRefFrames() " << i << " failed during long-term recovery: " << last_nvenc_error_string;
+              invalidated = false;
+            }
+          }
+          if (invalidated) {
+            encoder_state.ltr_use_slot = choice->slot;
+            ++encoder_state.ltr_recoveries;
+            BOOST_LOG(info) << "NvEnc: loss recovery from long-term reference frame " << choice->frame << " ("
+                            << std::chrono::duration_cast<std::chrono::milliseconds>(choice->age).count() << " ms old) for frames "
+                            << first_frame << "-" << last_frame << " (" << span << " frames late); recoveries "
+                            << encoder_state.ltr_recoveries << ", IDRs " << encoder_state.ltr_idrs;
+            return true;
+          }
+        }
+        ++encoder_state.ltr_idrs;
+        BOOST_LOG(info) << "NvEnc: loss recovery needs an IDR: no trusted long-term reference before frame " << first_frame
+                        << " (" << span << " frames late); recoveries " << encoder_state.ltr_recoveries << ", IDRs " << encoder_state.ltr_idrs;
+      }
       BOOST_LOG(debug) << "NvEnc: rfi request too large, generating IDR";
       return false;
     }
@@ -1119,6 +1220,12 @@ namespace nvenc {
     }
 
     return true;
+  }
+
+  void nvenc_base::acknowledge_ltr_frame(uint64_t frame_index) {
+    if (encoder_params.ltr_slots) {
+      encoder_state.ltr.acknowledged(frame_index);
+    }
   }
 
   bool nvenc_base::set_bitrate(int bitrate_kbps, bool reset_on_increase) {

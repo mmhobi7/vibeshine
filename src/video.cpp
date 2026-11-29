@@ -1325,6 +1325,12 @@ namespace video {
       return true;
     }
 
+    void acknowledge_ltr_frame(int64_t frame_index) override {
+      if (device && device->nvenc && frame_index >= 0) {
+        device->nvenc->acknowledge_ltr_frame(static_cast<uint64_t>(frame_index));
+      }
+    }
+
     bool set_bitrate(int bitrate_kbps) override {
       if (!device || !device->nvenc) {
         return false;
@@ -3713,6 +3719,7 @@ namespace video {
     auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
     packet->channel_data = channel_data;
     packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
+    packet->ltr_frame = encoded_frame.ltr_frame;
     packet->frame_timestamp = frame_timestamp;
     packet->host_processing_timestamp = host_processing_timestamp;
     if (webrtc_stream::has_active_sessions()) {
@@ -3750,6 +3757,7 @@ namespace video {
       auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
       packet->channel_data = channel_data;
       packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
+      packet->ltr_frame = encoded_frame.ltr_frame;
       packet->frame_timestamp = ts.frame_timestamp;
       packet->host_processing_timestamp = ts.host_processing_timestamp;
       if (webrtc_stream::has_active_sessions()) {
@@ -5317,6 +5325,7 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
     auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+    auto ltr_ack_events = mail->queue<int64_t>(mail::ltr_ack);
     auto bitrate_events = mail->event<int>(mail::dynamic_bitrate);
     auto adaptive_bitrate_events = mail->event<int>(mail::adaptive_bitrate);
     auto adaptive_bitrate_applied_events = mail->event<adaptive_bitrate_applied_t>(mail::adaptive_bitrate_applied);
@@ -5447,6 +5456,14 @@ namespace video {
       }
 
       bool requested_idr_frame = std::exchange(retry_idr, false);
+
+      // Acknowledgements first: a loss request in the same batch must be able
+      // to recover from a reference the client just confirmed.
+      while (ltr_ack_events->peek()) {
+        if (auto frame = ltr_ack_events->pop(0ms)) {
+          session->acknowledge_ltr_frame(*frame);
+        }
+      }
 
       while (invalidate_ref_frames_events->peek()) {
         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {

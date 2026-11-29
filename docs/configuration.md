@@ -4322,6 +4322,62 @@ directly to the NVIDIA Video Codec SDK and is preferred during automatic probing
     </tr>
 </table>
 
+### nvenc_ltr_recovery
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Experimental. When the client loses a frame, the encoder normally repairs it by predicting from an older
+            frame still in its short-term references. Over an internet round trip at a high frame rate the client's
+            request arrives 5-10 or more frames late, past those references, so every loss becomes a full keyframe
+            (IDR). With this enabled the encoder marks a frame as a long-term reference every 150 ms, trusts it once
+            300 ms pass without the client reporting it lost, and repairs a late loss by predicting the next frame from
+            the newest trusted one: a P-frame a few times the average size instead of a keyframe. A trusted reference
+            that the client later reports lost is dropped and the next repair falls back to another one or an IDR.
+            NVIDIA H.264 and HEVC only. Each repair is logged at info level as <code>NvEnc: loss recovery</code>.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}disabled@endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            nvenc_ltr_recovery = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### nvenc_ref_frames
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Experimental. Frames the H.264/HEVC encoder keeps in its decoded picture buffer, which bounds how late a loss
+            report can arrive and still be repaired without a keyframe. 0 uses the client's request or the default of 5.
+            With <code>nvenc_ltr_recovery</code> the long-term references share this buffer. Values above 6 at 4K may
+            need a codec level that some decoders reject.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}0@endcode</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">0-16</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            nvenc_ref_frames = 16
+            @endcode</td>
+    </tr>
+</table>
+
 ## Intel QuickSync Encoder
 
 ### qsv_preset
