@@ -108,7 +108,7 @@ int main() {
    assert(std::abs(helpers::get_refresh_rate_value(*cfg->m_refresh_rate) * 1000 - expected) < 0.01);
  };
  check(2160, 240000, 240000, false);
- check(2160, 1000000, BUILD < 26100 ? 462962 : 1000000, BUILD < 26100);
+ check(2160, 1000000, BUILD < 26100 ? 462962 : 925925, true);
  video.dd.mode_remapping.mixed = {{"3840x1440", "60", "", "480"}, {"", "120", "", "1000"}};
  check(1440, 1000000, 480000, true);
  video.dd.mode_remapping.mixed = {{"", "60", "", "120"}};
@@ -117,7 +117,7 @@ int main() {
  check(1440, 1000000, 479520, true);
  video.dd.mode_remapping.mixed = {{"", "60", "3840x2160", "1000"}};
  // Limit uses the final resolution, not the client height.
- check(1440, 1000000, BUILD < 26100 ? 462962 : 1000000, true);
+ check(1440, 1000000, BUILD < 26100 ? 462962 : 925925, true);
  video.dd.refresh_rate_option = policy::video_config_t::dd_t::refresh_rate_option_e::manual;
  video.dd.manual_refresh_rate = "480";
  check(2160, 1000000, BUILD < 26100 ? 462962 : 480000, true);

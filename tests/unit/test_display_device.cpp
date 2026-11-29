@@ -127,8 +127,17 @@ TEST(DisplayRefreshPolicy, OlderWindowsUsesMaximumValidScanFrequency) {
     EXPECT_EQ(VDISPLAY::policy::limit_refresh_millihz(480000, 1440, build), 480000u);
   }
   EXPECT_EQ(VDISPLAY::policy::limit_refresh_millihz(1000000, 2160, std::nullopt), 462962u);
+  // 24H2 raised the IddCx horizontal scan limit to 2 MHz (measured: 925 Hz at
+  // 2160 lines accepted, 930 Hz rejected).
   for (const auto build : {26100u, 26200u}) {
-    EXPECT_EQ(VDISPLAY::policy::limit_refresh_millihz(1000000, 2160, build), 1000000u);
+    EXPECT_EQ(VDISPLAY::policy::limit_refresh_millihz(1000000, 2160, build), 925925u);
+    EXPECT_EQ(VDISPLAY::policy::limit_refresh_millihz(1000000, 1440, build), 1000000u);
+    EXPECT_EQ(VDISPLAY::policy::limit_refresh_millihz(480000, 2160, build), 480000u);
+    for (const auto height : {1080u, 2160u, 4320u}) {
+      const auto rate = VDISPLAY::policy::limit_refresh_millihz(4000000, height, build);
+      EXPECT_LE(static_cast<std::uint64_t>(rate) * height, 2000000000u);
+      EXPECT_GT(static_cast<std::uint64_t>(rate + 1) * height, 2000000000u);
+    }
   }
 }
 
