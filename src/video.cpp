@@ -3757,7 +3757,6 @@ namespace video {
       auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
       packet->channel_data = channel_data;
       packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
-      packet->ltr_frame = encoded_frame.ltr_frame;
       packet->frame_timestamp = ts.frame_timestamp;
       packet->host_processing_timestamp = ts.host_processing_timestamp;
       if (webrtc_stream::has_active_sessions()) {
