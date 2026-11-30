@@ -609,6 +609,36 @@ namespace stream {
       enet_host_flush(_host.get());
     }
 
+    /**
+     * @brief Keep ENet running until every connected peer has acknowledged what was sent.
+     *
+     * Control messages are reliable and in order, so a final termination packet
+     * queued behind one lost earlier packet only reaches the client after ENet
+     * retransmits that packet. Tearing the host down right after a flush drops
+     * both, and the client reports an unexpected disconnect instead of the
+     * graceful reason. Incoming events are discarded: the sessions are ending.
+     */
+    void drain_reliable(std::chrono::milliseconds limit) {
+      auto *host = _host.get();
+      const auto deadline = std::chrono::steady_clock::now() + limit;
+      const auto pending = [host]() {
+        for (std::size_t i = 0; i < host->peerCount; ++i) {
+          const auto &peer = host->peers[i];
+          if (peer.state == ENET_PEER_STATE_CONNECTED &&
+              (!enet_list_empty(&peer.sentReliableCommands) || !enet_list_empty(&peer.outgoingCommands))) {
+            return true;
+          }
+        }
+        return false;
+      };
+      ENetEvent event;
+      while (pending() && std::chrono::steady_clock::now() < deadline) {
+        if (enet_host_service(host, &event, 10) > 0 && event.type == ENET_EVENT_TYPE_RECEIVE) {
+          enet_packet_destroy(event.packet);
+        }
+      }
+    }
+
     // When the packet being handled arrived (taken before decryption), for clock probes.
     std::chrono::steady_clock::time_point last_receive_time {};
 
@@ -2271,6 +2301,9 @@ namespace stream {
     }
 
     server->flush();
+    // Let ENet retransmit anything the clients haven't acknowledged, so the
+    // termination reason arrives even after a lost control packet.
+    server->drain_reliable(500ms);
   }
 
   void recvThread(broadcast_ctx_t &ctx) {
