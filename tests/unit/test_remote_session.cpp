@@ -178,6 +178,16 @@ TEST(RemoteSession, UngatedGameStaysLaunchableAndCancelableUntilSpecialSessionOw
   EXPECT_FALSE(remote_session::allows_normal_game_cancel(caller("other", true, true, false), active_game, false));
 }
 
+TEST(RemoteSession, SecondaryCatalogueNamesTheClientPlayingTheRunningGame) {
+  auto active_game = game();
+  active_game.owner_name = "TV";
+  const auto projection = remote_session::project(caller("other"), active_game, {}, {active_game.app}, false);
+  ASSERT_FALSE(projection.catalogue.empty());
+  EXPECT_EQ(projection.catalogue[0].title, "     \u25B6 TV: Running game");
+  EXPECT_EQ(remote_session::identify(projection.catalogue[0].id, projection.catalogue[0].uuid, active_game.app.id, {active_game.app}),
+            remote_session::control_e::running_game);
+}
+
 TEST(RemoteSession, SecondaryCatalogueKeepsConfiguredRunningAppBesideInvisibleResumeDuplicate) {
   const auto active_game = game();
   const std::vector<remote_session::app_t> configured {

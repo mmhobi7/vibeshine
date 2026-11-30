@@ -4437,6 +4437,7 @@ namespace nvhttp {
       .owner_uuid = active_session.client_uuid,
       .generation = active_session_generation(active_session),
       .app = current_app ? remote_session::app_t {static_cast<std::int32_t>(util::from_view(current_app->id)), current_app->uuid, current_app->name, false} : remote_session::app_t {},
+      .owner_name = active_session.client_uuid.empty() ? std::string {} : client_name_for_uuid(active_session.client_uuid),
     };
     const auto remote_gate = remote_role_gate_snapshot_for_client(identity.uuid);
     auto projection = remote_session::project(caller, game, remote_gate.owner, remote_configured_apps, remote_gate.active);

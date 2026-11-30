@@ -167,15 +167,17 @@ namespace remote_session {
     return static_cast<std::int32_t>(candidate);
   }
 
-  app_t synthetic_running_game(const app_t &game, const std::vector<app_t> &configured) {
+  app_t synthetic_running_game(const app_t &game, const std::vector<app_t> &configured, const std::string_view owner_name) {
     // Moonlight clients commonly alphabetize the received catalogue. Ranked
     // leading spaces keep this resume-only duplicate first, followed by
     // Remote Monitor, Remote Input, Resume, and Terminate, without changing
-    // visible labels.
+    // visible labels. With the owner's name the tile says who is playing,
+    // so it no longer looks like a second copy of the configured app.
+    const auto title = owner_name.empty() ? game.title : "\u25B6 " + std::string {owner_name} + ": " + game.title;
     return {
       synthetic_running_game_id(game.id, configured),
       synthetic_uuid(control_e::running_game),
-      ranked_title("     ", game.title),
+      ranked_title("     ", title),
       true,
     };
   }
@@ -318,7 +320,7 @@ namespace remote_session {
       // resume-only copy of the active game at the front. The configured copy
       // remains available under its normal identity.
       result.catalogue = {
-        synthetic_running_game(game.app, configured),
+        synthetic_running_game(game.app, configured, game.owner_name),
         prioritized_secondary_control(control_e::resume),
         prioritized_secondary_control(control_e::terminate),
       };

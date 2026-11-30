@@ -53,6 +53,8 @@ namespace remote_session {
     std::string owner_uuid;
     std::uint64_t generation {};
     app_t app;
+    /// Paired name of the owning client, for the label secondary clients see. May be empty.
+    std::string owner_name {};
   };
 
   struct owner_t {
@@ -226,7 +228,7 @@ namespace remote_session {
   [[nodiscard]] std::string synthetic_uuid(control_e control);
   [[nodiscard]] app_t synthetic(control_e control);
   [[nodiscard]] std::int32_t synthetic_running_game_id(std::int32_t app_id, const std::vector<app_t> &configured = {});
-  [[nodiscard]] app_t synthetic_running_game(const app_t &game, const std::vector<app_t> &configured = {});
+  [[nodiscard]] app_t synthetic_running_game(const app_t &game, const std::vector<app_t> &configured = {}, std::string_view owner_name = {});
   [[nodiscard]] std::optional<std::string_view> synthetic_artwork_filename(control_e control);
   [[nodiscard]] bool exposes_active_game(
     const caller_t &caller,
