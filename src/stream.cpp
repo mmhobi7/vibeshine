@@ -2191,7 +2191,12 @@ namespace stream {
           } else {
             if (game_session_requires_shutdown) {
               BOOST_LOG(info) << "Stopping game control session because the app terminated."sv;
+              // The STOPPING pass right after this calls enet_peer_disconnect_now(),
+              // which drops queued packets, so the graceful reason must leave now.
+              // Without it the client sees an unexpected disconnect (error -1)
+              // instead of "the app quit".
               send_termination(session);
+              server->flush();
               session::stop(*session);
               has_game_session_pending_or_draining = true;
               ++pos;
